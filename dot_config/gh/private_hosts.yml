@@ -1,7 +1,5 @@
 github.com:
     git_protocol: https
     users:
-        LanRhyme:
-            oauth_token: ***REMOVED***
+        LanRhyme: {}
     user: LanRhyme
-    oauth_token: ***REMOVED***
