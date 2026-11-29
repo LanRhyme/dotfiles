@@ -6,6 +6,11 @@
 
 ## 最近动态
 
+- **ReveriePaint v1.11.4 发布收尾 (2026-11-29, 已完成)**:
+  - Antigravity 会话 `ReveriePaint Relay Nodes Addition` 在提交 `16fa3c43` / 标签 `v1.11.4` 后因 429 配额中断，剩余「监控 release.yml 并更新 Release 说明」由本会话接续
+  - release.yml 运行 `46238651287` 已 success，两枚 APK 正常上传；Release 正文原为 GitHub 自动生成的 What's Changed，已按 v1.11.3 惯例改成 `## English` + Discord 邀请链接 + Features/Bug Fixes/Improvements + `## 简体中文` 的镜像文案，内容逐条对齐 `CHANGELOG.md` / `CHANGELOG_ZH.md`
+  - 草稿文件 `~/tmp/reveriepaint-v1.11.4-release-notes.md`，用 `gh release edit v1.11.4 --notes-file` 写入；仓库 `~/Projects/ReveriePaint-native` 工作区干净，main 与 origin 同步
+
 - **sherlock 用户名侦查工具安装 (2026-11-27, 已完成)**:
   - 用户要求装 `github.com/sherlock-project/sherlock`（按用户名跨社交平台查账号，内置 482 个站点）
   - 路径选择: AUR 有 `sherlock` 0.16.2-1（维护者 dfimium499，已审查 PKGBUILD —— 仅从官方 tag tarball 解包 + `python -m build --wheel --no-isolation` + `python -m installer`，无 .install 钩子、无 patch、无自定义网络请求与权限变更，干净），但本机 `sudo -n` 要密码，代理无法代跑 root 安装，故改走用户空间 `uv tool install --python 3.14 sherlock-project`
