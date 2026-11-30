@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 """t87light-gui — 狼途 T87 Ultra 键盘灯效图形界面
 
-内核见 t87light_core.py（协议由 Lumo 实机报文逆向，灯效算法参考
-OpenRGBEffectsPlugin 与 WLED fx）。配色取自 ~/.config/noctalia/colors.json，
-跟着莫兰迪主题走。
+布局：左侧灯效卡片 / 中间键盘灯位预览 / 右侧参数
+预览按实测布局绘制：主键区 0..86 为 16 列 × 6 行，导航区 87..111 为 25 个灯位
+配色取自 ~/.config/noctalia/colors.json，跟随莫兰迪主题
 """
 
 import json
-import os
 import sys
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import (QColor, QFont, QIcon, QLinearGradient, QPainter,
+                           QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QMainWindow, QPushButton,
                                QScrollArea, QSizePolicy, QSlider, QVBoxLayout,
@@ -24,19 +24,17 @@ import t87light_core as core
 CONFIG = Path.home() / ".config/t87light/config.json"
 PALETTE = Path.home() / ".config/noctalia/colors.json"
 
+GRID_W = 16
+MAIN_END = 87
+NAV_START = 87
+
 FALLBACK = {
-    "surface": "#211f1c",
-    "surface_container_low": "#1c1a17",
-    "surface_container": "#37332f",
-    "surface_container_high": "#322e2a",
-    "surface_variant": "#2c2926",
-    "on_surface": "#f3f2f2",
-    "on_surface_variant": "#b5b3b0",
-    "primary": "#b0a69b",
-    "on_primary": "#221f1c",
-    "primary_container": "#584d41",
-    "on_primary_container": "#e7e6e4",
-    "primary_fixed": "#ddd9d4",
+    "surface": "#211f1c", "surface_container_low": "#1c1a17",
+    "surface_container": "#37332f", "surface_container_high": "#322e2a",
+    "surface_variant": "#2c2926", "on_surface": "#f3f2f2",
+    "on_surface_variant": "#b5b3b0", "primary": "#b0a69b",
+    "on_primary": "#221f1c", "primary_container": "#584d41",
+    "on_primary_container": "#e7e6e4", "primary_fixed": "#ddd9d4",
     "outline": "#524e4b",
 }
 
@@ -52,10 +50,13 @@ def palette():
 
 
 def load_cfg():
-    cfg = {"effect": "rainbow_flow", "color": "ff7043",
-           "brightness": 100, "speed": 1.0, "fps": 30}
+    cfg = {"effect": "rainbow_flow", "color": "ff7043", "brightness": 100,
+           "speed": 1.0, "fps": 30, "params": {}}
     try:
-        cfg.update(json.loads(CONFIG.read_text()))
+        old = json.loads(CONFIG.read_text())
+        cfg.update(old)
+        if not isinstance(cfg.get("params"), dict):
+            cfg["params"] = {}
     except Exception:
         pass
     return cfg
@@ -69,16 +70,14 @@ def save_cfg(cfg):
         pass
 
 
-class LedStrip(QWidget):
-    """112 个灯位的实时预览（横向两条）"""
-
-    ROWS = 2
+class KeyboardView(QWidget):
+    """按实测灯位排布绘制的键盘预览"""
 
     def __init__(self):
         super().__init__()
         self.colors = [(0, 0, 0)] * core.LEDS
-        self.setMinimumHeight(72)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumHeight(240)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     def set_colors(self, colors):
         self.colors = colors
@@ -86,23 +85,54 @@ class LedStrip(QWidget):
 
     def paintEvent(self, _e):
         w, h = self.width(), self.height()
-        per_row = core.LEDS // self.ROWS
-        gap = 2.0
-        cw = max(1.0, (w - gap * (per_row - 1)) / per_row)
-        ch = (h - gap * (self.ROWS - 1)) / self.ROWS
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
+
+        pad = 6.0
+        main_rows = (MAIN_END + GRID_W - 1) // GRID_W
+        nav_units = 0.62
+        cell = min((w - 2 * pad) / GRID_W,
+                   (h - 2 * pad) / (main_rows + nav_units + 0.45))
+        cell = max(6.0, cell)
+        gap = max(1.6, cell * 0.09)
+        grid_w = GRID_W * cell
+        x0 = (w - grid_w) / 2
+        y0 = pad
+
         p.setPen(Qt.NoPen)
-        for row in range(self.ROWS):
-            for col in range(per_row):
-                idx = row * per_row + col
-                r, g, b = (int(v) for v in self.colors[idx])
-                x = col * (cw + gap)
-                y = row * (ch + gap)
-                p.setBrush(QColor(r, g, b))
-                p.drawRoundedRect(int(x), int(y), max(1, int(cw)), max(1, int(ch)),
-                                  min(3.0, cw / 3), min(3.0, cw / 3))
+        # 主键区
+        for i in range(MAIN_END):
+            row, col = divmod(i, GRID_W)
+            self._key(p, x0 + col * cell, y0 + row * cell,
+                      cell - gap, cell - gap, self.colors[i])
+        # 导航区
+        nav_n = core.LEDS - NAV_START
+        nav_top = y0 + main_rows * cell + cell * 0.16
+        nav_h = cell * nav_units - gap
+        cell_w = grid_w / nav_n
+        for k in range(nav_n):
+            self._key(p, x0 + k * cell_w, nav_top,
+                      cell_w - gap, nav_h, self.colors[NAV_START + k],
+                      radius=min(4.0, cell_w * 0.28))
+        # 说明
+        p.setPen(QColor(150, 148, 145))
+        f = QFont()
+        f.setPixelSize(11)
+        p.setFont(f)
+        p.drawText(QRectF(x0, nav_top + nav_h + 4, grid_w, 16),
+                   Qt.AlignHCenter | Qt.AlignVCenter,
+                   f"主键区 0~{MAIN_END - 1}（16×{main_rows}） · "
+                   f"导航区 {NAV_START}~{core.LEDS - 1}")
         p.end()
+
+    @staticmethod
+    def _key(p, x, y, w, h, rgb, radius=None):
+        if w <= 0 or h <= 0:
+            return
+        r, g, b = (max(0, min(255, int(v))) for v in rgb)
+        r = min(255, radius if radius else max(3.0, w * 0.16))
+        p.setBrush(QColor(r, g, b))
+        p.drawRoundedRect(int(x), int(y), int(w), int(h), r, r)
 
 
 def gradient_icon(tint, size=QSize(64, 20)):
@@ -130,13 +160,12 @@ class Main(QMainWindow):
         self.effect_cls = core.EFFECTS.get(self.cfg["effect"], core.RainbowFlow)
         self.effect = None
         self.running = False
-        self.t0 = time.time()
-        self.last = self.t0
+        self.t0 = self.last = time.time()
         self.frames = 0
-        self.fps_shown = 0.0
+        self.param_rows = []
 
         self.setWindowTitle("T87 灯效")
-        self.resize(1120, 720)
+        self.resize(1360, 840)
         self._build()
         self._apply_style()
         self._connect_device()
@@ -145,7 +174,6 @@ class Main(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.set_fps(int(self.cfg.get("fps", 30)))
-
         self.fps_timer = QTimer(self)
         self.fps_timer.timeout.connect(self._report_fps)
         self.fps_timer.start(1000)
@@ -153,16 +181,15 @@ class Main(QMainWindow):
         if self.panel:
             self._toggle_run(True)
 
-    # ---------------------------------------------------------- UI
+    # ------------------------------------------------------------ UI
 
     def _build(self):
         root = QWidget()
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(18, 16, 18, 16)
-        outer.setSpacing(14)
+        outer.setContentsMargins(18, 14, 18, 12)
+        outer.setSpacing(12)
 
-        # 顶栏
         head = QHBoxLayout()
         title = QLabel("T87 灯效")
         title.setObjectName("title")
@@ -177,25 +204,36 @@ class Main(QMainWindow):
         head.addWidget(self.dev_label)
         outer.addLayout(head)
 
+        # ---- 预览：横跨整宽放顶部，窄窗口也能看清
+        pv = QFrame()
+        pv.setObjectName("card")
+        pvv = QVBoxLayout(pv)
+        pvv.setContentsMargins(14, 10, 14, 8)
+        pv.setMinimumHeight(210)
+        pv.setMaximumHeight(300)
+        self.kb = KeyboardView()
+        pvv.addWidget(self.kb, 1)
+        outer.addWidget(pv)
+
         body = QHBoxLayout()
-        body.setSpacing(16)
+        body.setSpacing(14)
         outer.addLayout(body, 1)
 
-        # 左：灯效卡片
+        # ---- 左：灯效
         left = QVBoxLayout()
-        left.setSpacing(8)
-        lbl = QLabel("灯效")
-        lbl.setObjectName("section")
-        left.addWidget(lbl)
-
+        left.setSpacing(6)
+        lab = QLabel("灯效")
+        lab.setObjectName("section")
+        left.addWidget(lab)
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setMinimumWidth(250)
         holder = QWidget()
         self.grid = QGridLayout(holder)
         self.grid.setContentsMargins(0, 0, 6, 0)
-        self.grid.setHorizontalSpacing(8)
-        self.grid.setVerticalSpacing(8)
+        self.grid.setHorizontalSpacing(7)
+        self.grid.setVerticalSpacing(7)
         self.buttons = {}
         row = 0
         for gname, classes in core.GROUPS:
@@ -208,8 +246,8 @@ class Main(QMainWindow):
                 b.setCheckable(True)
                 b.setCursor(Qt.PointingHandCursor)
                 b.setIcon(gradient_icon(cls.tint))
-                b.setIconSize(QSize(56, 18))
-                b.setMinimumHeight(46)
+                b.setIconSize(QSize(40, 13))
+                b.setMinimumHeight(38)
                 b.clicked.connect(lambda _=False, n=cls.name: self._select_effect(n))
                 self.buttons[cls.name] = b
                 self.grid.addWidget(b, row + j // 2, j % 2)
@@ -217,17 +255,20 @@ class Main(QMainWindow):
         self.grid.setRowStretch(self.grid.rowCount(), 1)
         scroll.setWidget(holder)
         left.addWidget(scroll, 1)
-        body.addLayout(left, 3)
+        body.addLayout(left, 1)
 
-        # 右：参数
+        # ---- 右：参数
         right = QVBoxLayout()
-        right.setSpacing(14)
+        right.setSpacing(10)
+        right.setContentsMargins(0, 0, 0, 0)
 
         card = QFrame()
         card.setObjectName("card")
+        card.setMinimumWidth(300)
+        card.setMaximumWidth(340)
         cv = QVBoxLayout(card)
-        cv.setContentsMargins(16, 14, 16, 16)
-        cv.setSpacing(12)
+        cv.setContentsMargins(14, 12, 14, 14)
+        cv.setSpacing(10)
 
         self.color_btn = QPushButton("颜色")
         self.color_btn.setObjectName("swatch")
@@ -241,40 +282,32 @@ class Main(QMainWindow):
                                   lambda v: f"{v/10:.1f}×", self._on_speed)
         self.fps = self._slider(cv, "帧率", 15, 40, int(self.cfg.get("fps", 30)),
                                 lambda v: f"{v} fps", self._on_fps)
-        right.addWidget(card)
 
-        # 播放控制
+        self.param_title = QLabel("效果参数")
+        self.param_title.setObjectName("group")
+        cv.addWidget(self.param_title)
+        self.param_box = QVBoxLayout()
+        self.param_box.setSpacing(8)
+        cv.addLayout(self.param_box)
+        cv.addStretch(1)
+        right.addWidget(card, 0)
+
         ctl = QHBoxLayout()
-        ctl.setSpacing(10)
+        ctl.setSpacing(8)
         self.run_btn = QPushButton("开始")
         self.run_btn.setObjectName("primary")
         self.run_btn.setMinimumHeight(44)
         self.run_btn.setCursor(Qt.PointingHandCursor)
         self.run_btn.clicked.connect(lambda: self._toggle_run(not self.running))
         ctl.addWidget(self.run_btn, 2)
-
         self.off_btn = QPushButton("关灯")
         self.off_btn.setMinimumHeight(44)
         self.off_btn.setCursor(Qt.PointingHandCursor)
         self.off_btn.clicked.connect(self._all_off)
         ctl.addWidget(self.off_btn, 1)
         right.addLayout(ctl)
-
-        # 预览
-        pv = QFrame()
-        pv.setObjectName("card")
-        pvv = QVBoxLayout(pv)
-        pvv.setContentsMargins(16, 12, 16, 14)
-        pvv.setSpacing(8)
-        pl = QLabel("灯位预览")
-        pl.setObjectName("section")
-        pvv.addWidget(pl)
-        self.strip = LedStrip()
-        pvv.addWidget(self.strip)
-        right.addWidget(pv)
         right.addStretch(1)
-
-        body.addLayout(right, 2)
+        body.addLayout(right, 0)
 
         foot = QHBoxLayout()
         self.status = QLabel("就绪")
@@ -291,7 +324,7 @@ class Main(QMainWindow):
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
         l = QLabel(label)
-        l.setMinimumWidth(44)
+        l.setMinimumWidth(52)
         h.addWidget(l)
         h.addStretch(1)
         h.addWidget(widget)
@@ -301,7 +334,7 @@ class Main(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(4)
+        v.setSpacing(3)
         top = QHBoxLayout()
         l = QLabel(label)
         top.addWidget(l)
@@ -322,11 +355,9 @@ class Main(QMainWindow):
         p = self.pal
         self.setStyleSheet(f"""
         QWidget {{
-            background: {p['surface']};
-            color: {p['on_surface']};
-            font-size: 14px;
+            background: {p['surface']}; color: {p['on_surface']}; font-size: 14px;
         }}
-        QLabel#title {{ font-size: 22px; font-weight: 700; }}
+        QLabel#title {{ font-size: 21px; font-weight: 700; }}
         QLabel#sub {{ color: {p['on_surface_variant']}; font-size: 12px; }}
         QLabel#dev {{ color: {p['on_surface_variant']}; font-size: 12px;
                       padding: 4px 10px; border-radius: 9px;
@@ -334,53 +365,40 @@ class Main(QMainWindow):
         QLabel#section {{ color: {p['on_surface_variant']}; font-size: 12px;
                           font-weight: 600; }}
         QLabel#group {{ color: {p['primary']}; font-size: 11px; font-weight: 700;
-                        padding: 8px 2px 2px 2px; letter-spacing: 2px; }}
+                        padding: 8px 2px 2px 2px; }}
         QLabel#value {{ color: {p['primary']}; font-size: 12px; font-weight: 600; }}
         QFrame#card {{ background: {p['surface_container_low']};
                        border: 1px solid {p['surface_container_high']};
                        border-radius: 14px; }}
-        QPushButton {{
-            background: {p['surface_container']};
-            border: 1px solid transparent;
-            border-radius: 11px;
-            padding: 8px 12px;
-            text-align: left;
-            color: {p['on_surface']};
-        }}
+        QPushButton {{ background: {p['surface_container']};
+                       border: 1px solid transparent; border-radius: 10px;
+                       padding: 7px 10px; text-align: left;
+                       color: {p['on_surface']}; }}
         QPushButton:hover {{ background: {p['surface_container_high']}; }}
-        QPushButton:checked {{
-            background: {p['primary_container']};
-            border: 1px solid {p['primary']};
-            color: {p['on_primary_container']};
-        }}
-        QPushButton#primary {{
-            background: {p['primary']}; color: {p['on_primary']};
-            font-weight: 700; text-align: center; border-radius: 12px;
-        }}
+        QPushButton:checked {{ background: {p['primary_container']};
+                               border: 1px solid {p['primary']};
+                               color: {p['on_primary_container']}; }}
+        QPushButton#primary {{ background: {p['primary']}; color: {p['on_primary']};
+                               font-weight: 700; text-align: center;
+                               border-radius: 12px; }}
         QPushButton#primary:hover {{ background: {p['primary_fixed']}; }}
-        QPushButton#swatch {{
-            min-width: 96px; text-align: center; font-family: monospace;
-        }}
-        QSlider::groove:horizontal {{
-            height: 6px; border-radius: 3px;
-            background: {p['surface_container_high']};
-        }}
-        QSlider::sub-page:horizontal {{
-            height: 6px; border-radius: 3px; background: {p['primary']};
-        }}
-        QSlider::handle:horizontal {{
-            width: 16px; height: 16px; margin: -6px 0; border-radius: 8px;
-            background: {p['on_surface']};
-        }}
+        QPushButton#swatch {{ min-width: 92px; text-align: center;
+                              font-family: monospace; }}
+        QSlider::groove:horizontal {{ height: 6px; border-radius: 3px;
+                                      background: {p['surface_container_high']}; }}
+        QSlider::sub-page:horizontal {{ height: 6px; border-radius: 3px;
+                                        background: {p['primary']}; }}
+        QSlider::handle:horizontal {{ width: 16px; height: 16px; margin: -6px 0;
+                                      border-radius: 8px;
+                                      background: {p['on_surface']}; }}
         QScrollArea {{ background: transparent; }}
         QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
-        QScrollBar::handle:vertical {{
-            background: {p['surface_container_high']}; border-radius: 4px; min-height: 30px;
-        }}
+        QScrollBar::handle:vertical {{ background: {p['surface_container_high']};
+                                       border-radius: 4px; min-height: 30px; }}
         QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
         """)
 
-    # ---------------------------------------------------------- 设备
+    # ------------------------------------------------------------ 设备
 
     def _connect_device(self):
         try:
@@ -393,24 +411,69 @@ class Main(QMainWindow):
             self.dev_label.setText("设备未连接")
             self.status.setText(str(e))
 
+    # ------------------------------------------------------------ 灯效
+
     def _select_effect(self, name, save=True):
         cls = core.EFFECTS.get(name)
         if not cls:
             return
         self.effect_cls = cls
         self.cfg["effect"] = name
-        color = core.hex2rgb(self.cfg["color"])
-        self.effect = cls(color=color,
+        values = self.cfg["params"].get(name, {})
+        self.effect = cls(color=core.hex2rgb(self.cfg["color"]),
                           speed=self.cfg["speed"],
-                          brightness=self.cfg["brightness"])
+                          brightness=self.cfg["brightness"],
+                          params=values)
         self.effect.reset()
         self.t0 = time.time()
         for n, b in self.buttons.items():
             b.setChecked(n == name)
         self.color_btn.setEnabled(cls.needs_color)
         self._refresh_swatch()
+        self._build_param_rows()
         if save:
             save_cfg(self.cfg)
+
+    def _build_param_rows(self):
+        for w in self.param_rows:
+            w.setParent(None)
+        self.param_rows = []
+        cls = self.effect_cls
+        if not cls.params:
+            self.param_title.setVisible(False)
+            return
+        self.param_title.setVisible(True)
+        stored = self.cfg["params"].setdefault(cls.name, {})
+        for d in cls.params:
+            k = d["key"]
+            val = int(stored.get(k, d["default"]))
+            holder = QWidget()
+            v = QVBoxLayout(holder)
+            v.setContentsMargins(0, 0, 0, 0)
+            v.setSpacing(3)
+            top = QHBoxLayout()
+            l = QLabel(d["label"])
+            top.addWidget(l)
+            top.addStretch(1)
+            shown = QLabel(f"{val}%")
+            shown.setObjectName("value")
+            top.addWidget(shown)
+            v.addLayout(top)
+            s = QSlider(Qt.Horizontal)
+            s.setRange(d["lo"], d["hi"])
+            s.setValue(val)
+
+            def on_change(x, key=k, lbl=shown):
+                lbl.setText(f"{x}%")
+                self.cfg["params"].setdefault(cls.name, {})[key] = x
+                if self.effect:
+                    self.effect.p[key] = x
+                save_cfg(self.cfg)
+
+            s.valueChanged.connect(on_change)
+            v.addWidget(s)
+            self.param_box.addWidget(holder)
+            self.param_rows.append(holder)
 
     def _refresh_swatch(self):
         c = core.hex2rgb(self.cfg["color"])
@@ -418,17 +481,19 @@ class Main(QMainWindow):
         self.color_btn.setStyleSheet(
             f"background: rgb({c[0]},{c[1]},{c[2]});"
             f"color: {'#111' if sum(c) > 380 else '#fff'};"
-            f"border-radius: 11px; font-weight: 700;")
+            f"border-radius: 10px; font-weight: 700;")
+        if self.effect:
+            self.effect.color = c
 
     def _pick_color(self):
         c = QColorDialog.getColor(QColor(*core.hex2rgb(self.cfg["color"])), self,
-                                  "选择颜色",
-                                  QColorDialog.DontUseNativeDialog)
+                                  "选择颜色", QColorDialog.DontUseNativeDialog)
         if c.isValid():
             self.cfg["color"] = "%02x%02x%02x" % (c.red(), c.green(), c.blue())
-            self._select_effect(self.cfg["effect"])
+            self._refresh_swatch()
+            save_cfg(self.cfg)
 
-    # ---------------------------------------------------------- 运行
+    # ------------------------------------------------------------ 运行
 
     def set_fps(self, fps):
         self.cfg["fps"] = int(fps)
@@ -453,7 +518,7 @@ class Main(QMainWindow):
     def _all_off(self):
         if self.panel:
             self.panel.show([(0, 0, 0)] * core.LEDS)
-            self.strip.set_colors([(0, 0, 0)] * core.LEDS)
+            self.kb.set_colors([(0, 0, 0)] * core.LEDS)
 
     def _tick(self):
         now = time.time()
@@ -468,14 +533,13 @@ class Main(QMainWindow):
             self.status.setText(f"写入失败：{e}")
             self._toggle_run(False)
             return
-        self.strip.set_colors(colors)
+        self.kb.set_colors(colors)
         self.frames += 1
 
     def _report_fps(self):
-        self.fps_shown = self.frames
-        self.frames = 0
+        self.frames, shown = 0, self.frames
         if self.running:
-            self.status.setText(f"正在推流 · {self.fps_shown} 帧/秒 · {self.effect.label}")
+            self.status.setText(f"正在推流 · {shown} 帧/秒 · {self.effect.label}")
 
     def _on_bright(self, v):
         self.cfg["brightness"] = v

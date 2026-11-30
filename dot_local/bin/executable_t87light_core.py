@@ -166,17 +166,42 @@ def rgb2hex(c):
 # ---------------------------------------------------------------- 灯效
 
 class Effect:
-    """灯效基类：每帧返回长度 LEDS 的 [(r,g,b)]"""
+    """灯效基类：每帧返回长度 LEDS 的 [(r,g,b)]
+
+    params 用来向界面声明可调参数，界面会自动生成滑杆：
+        params = [{"key": "tail", "label": "拖尾", "lo": 4, "hi": 28, "default": 14}]
+    效果代码里用 self.p["tail"] 读取当前值
+    """
 
     name = "effect"
     label = "灯效"
     needs_color = False
     tint = ((255, 120, 60), (60, 120, 255))    # 图标渐变用
+    params = []
 
-    def __init__(self, color=(255, 120, 60), speed=1.0, brightness=100.0):
+    def __init__(self, color=(255, 120, 60), speed=1.0, brightness=100.0, params=None):
         self.color = color
         self.speed = max(0.05, speed)
         self.brightness = max(0.0, min(100.0, brightness))
+        self.p = {d["key"]: d["default"] for d in self.params}
+        if params:
+            for k, v in params.items():
+                if k in self.p:
+                    try:
+                        lo = next(d["lo"] for d in self.params if d["key"] == k)
+                        hi = next(d["hi"] for d in self.params if d["key"] == k)
+                        self.p[k] = max(lo, min(hi, v))
+                    except (StopIteration, TypeError):
+                        pass
+
+    def apply_params(self, values):
+        for d in self.params:
+            k = d["key"]
+            if k in values:
+                try:
+                    self.p[k] = max(d["lo"], min(d["hi"], values[k]))
+                except (TypeError, ValueError):
+                    pass
 
     def reset(self):
         pass
@@ -211,9 +236,11 @@ class Solid(Effect):
 class Breathe(Effect):
     name, label = "breathe", "呼吸"
     needs_color = True
+    params = [{"key": "depth", "label": "深度", "lo": 10, "hi": 100, "default": 85}]
 
     def frame(self, t, dt):
         k = 0.5 - 0.5 * math.cos(t * self.speed * 1.6)
+        k = 1.0 - self.p["depth"] / 100.0 * (1.0 - k)
         c = tuple(v * (0.15 + 0.85 * k) for v in self.color)
         return self._out([c] * LEDS)
 
@@ -253,11 +280,13 @@ class RainbowFlow(Effect):
 class Wave(Effect):
     name, label = "wave", "波浪"
     needs_color = True
+    params = [{"key": "waves", "label": "波数", "lo": 1, "hi": 6, "default": 2}]
 
     def frame(self, t, dt):
         out = []
         for i in range(LEDS):
-            k = 0.5 + 0.5 * math.sin(i / LEDS * math.tau * 2 - t * self.speed * 3.0)
+            k = 0.5 + 0.5 * math.sin(i / LEDS * math.tau * self.p["waves"]
+                                    - t * self.speed * 3.0)
             out.append(tuple(v * (0.1 + 0.9 * k) for v in self.color))
         return self._out(out)
 
@@ -265,14 +294,16 @@ class Wave(Effect):
 class Comet(Effect):
     name, label = "comet", "彗星"
     needs_color = True
+    params = [{"key": "tail", "label": "拖尾", "lo": 4, "hi": 32, "default": 14}]
 
     def frame(self, t, dt):
-        head = (t * self.speed * 14.0) % (LEDS + 14)
+        tail = self.p["tail"]
+        head = (t * self.speed * 14.0) % (LEDS + tail)
         out = []
         for i in range(LEDS):
             d = head - i
-            if 0 <= d < 14:
-                k = (1 - d / 14.0) ** 1.7
+            if 0 <= d < tail:
+                k = (1 - d / tail) ** 1.7
                 out.append(tuple(v * k for v in self.color))
             else:
                 out.append((0, 0, 0))
@@ -282,12 +313,16 @@ class Comet(Effect):
 class Marquee(Effect):
     name, label = "marquee", "跑马灯"
     needs_color = True
+    params = [{"key": "width", "label": "亮块", "lo": 1, "hi": 6, "default": 3},
+              {"key": "period", "label": "周期", "lo": 3, "hi": 12, "default": 7}]
 
     def frame(self, t, dt):
-        off = int(t * self.speed * 18) % 7
+        w = int(self.p["width"])
+        per = int(self.p["period"])
+        off = int(t * self.speed * 18) % per
         out = []
         for i in range(LEDS):
-            out.append(self.color if (i + off) % 7 < 3 else (0, 0, 0))
+            out.append(self.color if (i + off) % per < w else (0, 0, 0))
         return self._out(out)
 
 
@@ -327,6 +362,7 @@ class Sparkle(Effect):
 class Fire(Effect):
     name, label = "fire", "烈焰"
     tint = ((255, 90, 0), (255, 220, 80))
+    params = [{"key": "heat", "label": "火势", "lo": 20, "hi": 200, "default": 100}]
 
     def __init__(self, *a, **kw):
         super().__init__(*a, **kw)
@@ -341,7 +377,7 @@ class Fire(Effect):
         cool = 0.06 * dt * 60 * self.speed
         h[:] = [max(0.0, v - cool * (0.6 + random.random())) for v in h]
         # 底部加热
-        for _ in range(3):
+        for _ in range(max(1, int(3 * self.p["heat"] / 100))):
             h[random.randrange(max(1, LEDS // 8))] = min(1.0, h[random.randrange(LEDS // 8)] + 0.55)
         # 向上扩散
         for i in range(LEDS - 1, 0, -1):
@@ -363,11 +399,12 @@ class Fire(Effect):
 class Plasma(Effect):
     name, label = "plasma", "等离子"
     tint = ((120, 0, 255), (0, 255, 180))
+    params = [{"key": "density", "label": "浓度", "lo": 6, "hi": 40, "default": 16}]
 
     def frame(self, t, dt):
         out = []
         for i in range(LEDS):
-            x = i * 0.16
+            x = i * self.p["density"] / 100.0
             v = (math.sin(x + t * self.speed) +
                  math.sin(x * 0.7 - t * self.speed * 1.3) +
                  math.sin(x * 0.35 + t * self.speed * 0.6))

@@ -59,6 +59,13 @@ class RainNight(Effect):
     label = "雨夜积水"
     needs_color = True
     tint = ((60, 150, 255), (150, 110, 255))
+    params = [
+        {"key": "rain", "label": "雨量", "lo": 20, "hi": 300, "default": 100},
+        {"key": "ripple", "label": "涟漪", "lo": 40, "hi": 200, "default": 100},
+        {"key": "water", "label": "水亮度", "lo": 10, "hi": 150, "default": 100},
+        {"key": "thunder", "label": "雷频", "lo": 0, "hi": 200, "default": 100},
+        {"key": "nav", "label": "导航区", "lo": 0, "hi": 200, "default": 100},
+    ]
 
     # ---------------------------------------------------------- 状态
 
@@ -118,7 +125,8 @@ class RainNight(Effect):
             cx, cy,
             0.0,
             random.uniform(2.1, 2.9) if big else random.uniform(1.5, 2.2),
-            random.uniform(4.6, 5.8) if big else random.uniform(3.4, 4.6),
+            (random.uniform(4.6, 5.8) if big else random.uniform(3.4, 4.6))
+            * (self.p["ripple"] / 100.0),
             random.uniform(0.85, 1.0) if big else random.uniform(0.6, 0.8),
             random.uniform(0.85, 1.15),
             random.uniform(-0.05, 0.05),
@@ -162,25 +170,32 @@ class RainNight(Effect):
         self._t += dt
         tt = self._t * speed
 
+        rain_k = self.p["rain"] / 100.0
+        rip_k = self.p["ripple"] / 100.0
+        wat_k = self.p["water"] / 100.0
+        thk = self.p["thunder"] / 100.0
+        nav_k = self.p["nav"] / 100.0
+
+
         # 落雨
-        self._next_drop -= dt * speed
+        self._next_drop -= dt * speed * rain_k
         while self._next_drop <= 0.0 and len(self._ripples) < MAX_RIPPLES:
             self._spawn()
-            self._next_drop += random.uniform(1.0, 2.0)
+            self._next_drop += random.uniform(1.0, 2.0) / max(0.05, rain_k)
 
         # 导航区雨滴推进
         self._next_nav_drop -= dt * speed
-        if self._next_nav_drop <= 0.0 and len(self._nav_drops) < 2:
+        if nav_k > 0.05 and self._next_nav_drop <= 0.0 and len(self._nav_drops) < 2:
             self._nav_drops.append([
                 random.uniform(0.0, LEDS - NAV_START - 1),
                 0.0,
                 random.uniform(1.4, 2.3),
                 random.uniform(2.8, 4.2),
-                random.uniform(0.55, 0.85),
+                random.uniform(0.55, 0.85) * min(1.0, nav_k),
                 random.uniform(0.8, 1.2),
                 random.uniform(-0.04, 0.04),
             ])
-            self._next_nav_drop = random.uniform(3.2, 6.0)
+            self._next_nav_drop = random.uniform(3.2, 6.0) / max(0.15, nav_k)
         keep_nav = []
         for nd in self._nav_drops:
             nd[1] += dt * speed
@@ -213,12 +228,12 @@ class RainNight(Effect):
             if i < MAIN_END:
                 bh = base_h + flow * 0.045
                 bs = clamp(base_s * (0.92 - 0.06 * flow), 0.0, 0.98)
-                bv = 0.315 + 0.06 * flow + 0.17 * self._white
+                bv = (0.315 + 0.06 * flow + 0.17 * self._white) * wat_k
             else:
                 # ---------- 导航区：延迟的远处反光
                 bh = base_h + 0.015 + flow * 0.03
                 bs = clamp(base_s * 0.80, 0.0, 0.95)
-                bv = 0.205 + 0.055 * (flow * 0.5 + 0.5) + 0.16 * self._white
+                bv = (0.205 + 0.055 * (flow * 0.5 + 0.5) + 0.16 * self._white) * wat_k * nav_k
             r, g, b = hsv(bh, bs, bv)
             if i >= NAV_START:
                 bx = i - NAV_START
@@ -316,7 +331,7 @@ class RainNight(Effect):
                 self._buf[i] = (clamp(pr + c[0]), clamp(pg + c[1]), clamp(pb + c[2]))
 
         # ---------- 远雷
-        amp = self._thunder(dt * speed)
+        amp = self._thunder(dt * speed * thk)
         if amp > 0.002:
             for i in range(LEDS):
                 pr, pg, pb = self._buf[i]
