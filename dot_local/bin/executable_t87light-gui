@@ -197,16 +197,23 @@ class Main(QMainWindow):
         self.grid.setHorizontalSpacing(8)
         self.grid.setVerticalSpacing(8)
         self.buttons = {}
-        for i, cls in enumerate(core.ORDERED):
-            b = QPushButton(cls.label)
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setIcon(gradient_icon(cls.tint))
-            b.setIconSize(QSize(56, 18))
-            b.setMinimumHeight(46)
-            b.clicked.connect(lambda _=False, n=cls.name: self._select_effect(n))
-            self.buttons[cls.name] = b
-            self.grid.addWidget(b, i // 2, i % 2)
+        row = 0
+        for gname, classes in core.GROUPS:
+            hdr = QLabel(gname)
+            hdr.setObjectName("group")
+            self.grid.addWidget(hdr, row, 0, 1, 2)
+            row += 1
+            for j, cls in enumerate(classes):
+                b = QPushButton(cls.label)
+                b.setCheckable(True)
+                b.setCursor(Qt.PointingHandCursor)
+                b.setIcon(gradient_icon(cls.tint))
+                b.setIconSize(QSize(56, 18))
+                b.setMinimumHeight(46)
+                b.clicked.connect(lambda _=False, n=cls.name: self._select_effect(n))
+                self.buttons[cls.name] = b
+                self.grid.addWidget(b, row + j // 2, j % 2)
+            row += (len(classes) + 1) // 2
         self.grid.setRowStretch(self.grid.rowCount(), 1)
         scroll.setWidget(holder)
         left.addWidget(scroll, 1)
@@ -326,6 +333,8 @@ class Main(QMainWindow):
                       background: {p['surface_container']}; }}
         QLabel#section {{ color: {p['on_surface_variant']}; font-size: 12px;
                           font-weight: 600; }}
+        QLabel#group {{ color: {p['primary']}; font-size: 11px; font-weight: 700;
+                        padding: 8px 2px 2px 2px; letter-spacing: 2px; }}
         QLabel#value {{ color: {p['primary']}; font-size: 12px; font-weight: 600; }}
         QFrame#card {{ background: {p['surface_container_low']};
                        border: 1px solid {p['surface_container_high']};

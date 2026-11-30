@@ -15,7 +15,7 @@
     - 初始化：先写 65 个 `00`，再写 `00 AA 10 38`（设备信息查询，设备回 `00 55 10 38 …`），之后持续推帧；停止推帧约 10 秒后键盘自动回板载灯效（无需复位报文）
     - 抓包手法：`LD_PRELOAD` 拦截 hidraw 的 `write()` 与 `ioctl(HIDIOCSOUTPUT)`（gcc 编译 16KB 的 .so，用环境变量指定日志路径）；比 strace 省事，本机 ptrace_scope 会挡 ptrace
   - 新工具（纯标准库直写 hidraw，无 Wine、无 root）：
-    - `~/.local/bin/t87light_core.py` 内核：设备探测（按厂商页 0xFF68 + 64 字节输出报告命中 `hidraw5`）、帧打包、17 个灯效（算法思路参考 OpenRGBEffectsPlugin 与 WLED fx）：常亮/呼吸/心跳/色相循环/渐变/彩虹/彩虹流光/波浪/彗星/跑马灯/扫描线/星光闪烁/烈焰/等离子/极光/日出
+    - `~/.local/bin/t87light_core.py` 内核：设备探测（按厂商页 0xFF68 + 64 字节输出报告命中 `hidraw5`）、帧打包、**33 个灯效分 4 组**（算法思路参考 OpenRGBEffectsPlugin 与 WLED fx）——基础(关闭/常亮/呼吸/心跳/色相循环/渐变/彩虹/彩虹呼吸)、流动(彩虹流光/波浪/彗星/跑马灯/扫描线/追光/双色对流/扫光/光点往返/滚屏)、动感(流星雨/烟花/涟漪/闪电/气泡/抛球/星光闪烁/烈焰/等离子)、氛围(极光/日出/星空/流云/层叠/马赛克)；GUI 按 `GROUPS` 自动分组渲染
     - `~/.local/bin/t87light` 命令行版（effect/color + `-b` 亮度 `-s` 速度 `-f` fps `-d` 秒数，`t87light list` 列全部）
     - `~/.local/bin/t87light-gui` PySide6 图形界面 + `~/.local/share/applications/t87light.desktop`：莫兰迪配色直接读 `~/.config/noctalia/colors.json`（primary/surface 等键），左侧灯效卡片、右侧亮度/速度/帧率滑杆与配色选择、112 灯位实时预览，配置存 `~/.config/t87light/config.json`，空格开始/停止、Ctrl+Q 退出
     - 颜色字节序实测为 RGB（首字节是红），已固化在 core 的 ORDER
