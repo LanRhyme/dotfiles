@@ -6,6 +6,20 @@
 
 ## 最近动态
 
+- **Lumo 键盘灯效在 Arch 上跑通 (2026-11-30, 可用但窗口不可见)**:
+  - 装的是 Lumo 1.2.6（lumo.show，第三方键盘实时灯效软件，作者 Zero），只有 Windows / macOS 版；AUR 的 `lumo-bin` 是 Proton 的 AI 助手 Lumo，撞名无关
+  - 官方便携包 `Lumo-1.2.6-Windows.zip`（72.8MB）已用官网 SHA-256 校验；二进制内嵌 171 张灯位表与 `LangtuT87` 类，键盘 `0C45:80A1`「T87Ultra-USB」（狼途 T87 Ultra）识别为 `langtu-t87-80a1`，实测 30~38 帧/秒
+  - 架构：.NET 8 自包含单文件（WPF/WinForms 外壳）+ **Microsoft Edge WebView2** 渲染界面，不是 Electron；崩溃栈里是 `Microsoft.Web.WebView2.Core`
+  - **壁垒**：Wine 的 `dcomp.dll` 仅 58KB、只导出 4 个函数，`DCompositionCreateDevice` 是 fixme；WebView2 ≥110 建控制器即需 DComp，Chromium 直接 CHECK 崩（`0x80000003`）
+  - **解法**：WebView2 **109 固定版运行时**（NuGet `webview2.runtime.x64` 109.0.1518.78，109 是最后支持 Win7 的版本，带非 DComp 路径）+ Chromium 标志 `--disable-direct-composition --disable-gpu-compositing`
+  - 标志必须写 Wine 前缀 **HKLM** 策略 `HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`（值名 `*`）：Wine 下进程是 high integrity，WebView2 忽略环境变量与 HKCU；改完若标志不生效，删 `AppData\Local\Lumo\WebView2-admin` 强制重建环境
+  - 落地：`~/.local/opt/lumo/app`（程序）+ `~/.local/opt/lumo/wv2-109`（运行时 444M），Wine 前缀 `~/.local/share/lumo/prefix`（498M，含 NotoSansCJK 字体）
+  - 入口：`~/.local/bin/lumo` 启动（`wine explorer /desktop=lumo,1368x894`）、`~/.local/bin/lumo-ctl` 控制（list / pick / set / stop / start / status / refresh）、桌面项 `~/.local/share/applications/lumo.desktop`
+  - **遗留**：窗口画面贴不上去（DComp 缺失，窗口内只有页面背景色，标题栏中文仍是豆腐），但渲染器与 JS 正常；故 UI 不可见，用 `lumo-ctl` 走 WebView2 调试端口 9222 驱动界面；灯效列表是虚拟滚动，需滚动采集（366 个，缓存 `~/.cache/lumo/effects.json`，`lumo-ctl refresh` 重建）
+  - 键盘 hidraw 早已放通：`/etc/udev/rules.d/99-langtu-t87u.rules`（0c45:80a1 → MODE 0666，2026-10-08 建）
+  - 未做：Pro 未破解（用户问过，已拒）；未加 niri 快捷键绑定
+  - 跨系统踩坑：`/mnt/WindowsC` 的 ntfs3 把文件 `stat` 报成 0 块，`cp` 走 SEEK_HOLE 会抄出全零文件；跨盘复制必须用 `cat` 或 `tar -cf - | tar -xf -`
+
 - **ReveriePaint v1.11.4 发布收尾 (2026-11-29, 已完成)**:
   - Antigravity 会话 `ReveriePaint Relay Nodes Addition` 在提交 `16fa3c43` / 标签 `v1.11.4` 后因 429 配额中断，剩余「监控 release.yml 并更新 Release 说明」由本会话接续
   - release.yml 运行 `46238651287` 已 success，两枚 APK 正常上传；Release 正文原为 GitHub 自动生成的 What's Changed，已按 v1.11.3 惯例改成 `## English` + Discord 邀请链接 + Features/Bug Fixes/Improvements + `## 简体中文` 的镜像文案，内容逐条对齐 `CHANGELOG.md` / `CHANGELOG_ZH.md`

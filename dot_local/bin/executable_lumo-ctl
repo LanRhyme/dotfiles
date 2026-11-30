@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""lumo-ctl — 控制 Lumo 键盘灯效
+
+Lumo 是 Windows 专属软件, 本机通过 Wine 运行 (见 ~/.local/bin/lumo)
+Wine 下 WebView2 无法把画面合成到窗口, 界面是"看不见但活着"的;
+本脚本走 WebView2 的调试端口 (CDP) 直接驱动那个界面
+
+用法:
+  lumo-ctl list [关键词]     列出灯效 (走缓存)
+  lumo-ctl pick              用 fuzzel 选一个灯效
+  lumo-ctl set 名称           直接播放指定灯效
+  lumo-ctl stop              停止播放 (键盘回到自带灯效)
+  lumo-ctl status            当前状态
+  lumo-ctl refresh           重建灯效缓存
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+CDP = "http://127.0.0.1:9222"
+CACHE = os.path.expanduser("~/.cache/lumo/effects.json")
+
+JS_RESET = """
+(() => {
+  const btn = [...document.querySelectorAll('.crail button, .crail .cb')]
+    .find(b => (b.textContent || '').trim() === '全部');
+  if (btn) btn.click();
+  const cats = [...document.querySelectorAll('.list.fx .gh.closed')];
+  cats.forEach(c => c.click());
+  return (btn ? 'all' : 'noall') + ':' + cats.length;
+})()
+"""
+
+JS_GEOM = """
+(() => {
+  const el = document.querySelector('.list.fx');
+  return el ? JSON.stringify({top: el.scrollTop, h: el.clientHeight, sh: el.scrollHeight}) : 'null';
+})()
+"""
+
+JS_SCROLL = "((y) => { const el = document.querySelector('.list.fx'); if (el) el.scrollTop = y; return el ? el.scrollTop : -1; })"
+
+JS_NAMES = """
+(() => [...document.querySelectorAll('.list.fx .row .nm')]
+        .map(e => (e.textContent || '').trim())
+        .filter(Boolean))()
+"""
+
+JS_CLICK = """
+((name) => {
+  const rows = [...document.querySelectorAll('.list.fx .row')];
+  const row = rows.find(r => (r.querySelector('.nm') ? r.querySelector('.nm').textContent : '').trim() === name);
+  if (!row) return 'not-found';
+  row.click();
+  return 'clicked';
+})
+"""
+
+JS_CLICK_BTN = """
+((label) => {
+  const b = [...document.querySelectorAll('button')]
+    .find(x => (x.textContent || '').trim() === label);
+  if (!b) return 'not-found';
+  b.click();
+  return 'clicked';
+})
+"""
+
+JS_STATUS = """
+(() => {
+  const txt = document.body.innerText || '';
+  const fps = (txt.match(/(\\d+)\\s*帧\\/秒/) || [])[1] || '';
+  const playing = [...document.querySelectorAll('button')]
+    .some(b => (b.textContent || '').trim() === '停止');
+  return JSON.stringify({fps: fps, playing: playing});
+})()
+"""
+
+STEP = 620
+
+
+class Cdp:
+    def __init__(self):
+        try:
+            import websocket
+        except ImportError:
+            sys.exit("缺少 python-websocket-client: pacman -S python-websocket-client")
+        try:
+            with urllib.request.urlopen(CDP + "/json/list", timeout=5) as r:
+                pages = [t for t in json.load(r) if t.get("type") == "page"]
+        except (urllib.error.URLError, OSError):
+            sys.exit("Lumo 没在运行或调试端口未开。先执行: lumo &")
+        if not pages:
+            sys.exit("CDP 里没有页面目标, Lumo 可能还在启动")
+        self.ws = websocket.create_connection(pages[0]["webSocketDebuggerUrl"], timeout=60)
+        self.n = 0
+
+    def js(self, expr):
+        self.n += 1
+        mid = self.n
+        self.ws.send(json.dumps({
+            "id": mid,
+            "method": "Runtime.evaluate",
+            "params": {"expression": expr, "returnByValue": True, "awaitPromise": True},
+        }))
+        while True:
+            msg = json.loads(self.ws.recv())
+            if msg.get("id") != mid:
+                continue
+            if "error" in msg:
+                sys.exit("CDP 出错: %s" % msg["error"])
+            res = msg.get("result", {}).get("result", {})
+            if res.get("subtype") == "error":
+                sys.exit("页面出错: %s" % res.get("description"))
+            return res.get("value")
+
+
+def geom(cdp):
+    raw = cdp.js(JS_GEOM)
+    return json.loads(raw) if raw and raw != "null" else None
+
+
+def harvest(cdp):
+    """展开全部分类并滚动采集全部灯效名 (列表是虚拟滚动)"""
+    cdp.js(JS_RESET)
+    time.sleep(0.5)
+    g = geom(cdp)
+    if not g:
+        sys.exit("读不到灯效列表容器 .list.fx")
+    found = []
+    seen = set()
+    y = 0
+    while y < g["sh"]:
+        cdp.js(JS_SCROLL + "(%d)" % y)
+        time.sleep(0.06)
+        for n in cdp.js(JS_NAMES) or []:
+            if n not in seen:
+                seen.add(n)
+                found.append(n)
+        y += STEP
+    # 收尾: 回到顶部
+    cdp.js(JS_SCROLL + "(0)")
+    return found
+
+
+def load_cache():
+    try:
+        with open(CACHE) as f:
+            d = json.load(f)
+        if time.time() - d.get("ts", 0) < 86400 and d.get("names"):
+            return d["names"]
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def save_cache(names):
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    with open(CACHE, "w") as f:
+        json.dump({"ts": time.time(), "names": names}, f, ensure_ascii=False)
+
+
+def click_effect(cdp, name):
+    """在虚拟滚动列表里滚到目标行并点击"""
+    cdp.js(JS_RESET)
+    time.sleep(0.4)
+    g = geom(cdp)
+    if not g:
+        return "not-found"
+    y = 0
+    while y < g["sh"]:
+        cdp.js(JS_SCROLL + "(%d)" % y)
+        time.sleep(0.06)
+        r = cdp.js(JS_CLICK + "(%s)" % json.dumps(name))
+        if r == "clicked":
+            st = json.loads(cdp.js(JS_STATUS))
+            if not st.get("playing"):
+                cdp.js(JS_CLICK_BTN + "('恢复')")
+            return "clicked"
+        y += STEP
+    return "not-found"
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 0
+    cmd = sys.argv[1]
+    cdp = Cdp()
+
+    if cmd == "status":
+        print(cdp.js(JS_STATUS))
+    elif cmd == "list":
+        kw = sys.argv[2] if len(sys.argv) > 2 else ""
+        names = load_cache()
+        if names is None:
+            names = harvest(cdp)
+            save_cache(names)
+        hits = [n for n in names if kw in n]
+        for n in hits:
+            print(n)
+        print("-- 共 %d 个灯效%s" % (len(hits), "" if kw else ", 用 lumo-ctl pick 选择"),
+              file=sys.stderr)
+    elif cmd == "refresh":
+        names = harvest(cdp)
+        save_cache(names)
+        print("缓存已更新: %d 个灯效 -> %s" % (len(names), CACHE))
+    elif cmd == "pick":
+        names = load_cache()
+        if names is None:
+            names = harvest(cdp)
+            save_cache(names)
+        sel = subprocess.run(["fuzzel", "--dmenu", "--prompt", "Lumo 灯效 ❯ "],
+                             input="\n".join(names), text=True, capture_output=True)
+        choice = sel.stdout.strip()
+        if not choice:
+            print("已取消")
+            return 0
+        r = click_effect(cdp, choice)
+        print("已应用: %s (%s)" % (choice, r))
+    elif cmd == "set":
+        if len(sys.argv) < 3:
+            sys.exit("用法: lumo-ctl set 灯效名")
+        want = " ".join(sys.argv[2:])
+        r = click_effect(cdp, want)
+        if r == "not-found":
+            sys.exit("找不到灯效: %s (先 lumo-ctl list 看看)" % want)
+        print("已应用:", want)
+    elif cmd == "stop":
+        print(cdp.js(JS_CLICK_BTN + "('停止')"))
+    elif cmd == "start":
+        print(cdp.js(JS_CLICK_BTN + "('恢复')"))
+    else:
+        print(__doc__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Lumo 灯效
+Name[en]=Lumo Lighting
+Comment=狼途 T87 Ultra 键盘实时灯效 (Wine + WebView2 109)
+Exec=/home/lanrhyme/.local/bin/lumo
+Icon=preferences-desktop-peripherals
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=lumo;keyboard;rgb;灯效;键盘;
