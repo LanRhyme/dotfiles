@@ -6,19 +6,16 @@
 
 ## 最近动态
 
-- **Lumo 键盘灯效在 Arch 上跑通 (2026-11-30, 可用但窗口不可见)**:
-  - 装的是 Lumo 1.2.6（lumo.show，第三方键盘实时灯效软件，作者 Zero），只有 Windows / macOS 版；AUR 的 `lumo-bin` 是 Proton 的 AI 助手 Lumo，撞名无关
-  - 官方便携包 `Lumo-1.2.6-Windows.zip`（72.8MB）已用官网 SHA-256 校验；二进制内嵌 171 张灯位表与 `LangtuT87` 类，键盘 `0C45:80A1`「T87Ultra-USB」（狼途 T87 Ultra）识别为 `langtu-t87-80a1`，实测 30~38 帧/秒
-  - 架构：.NET 8 自包含单文件（WPF/WinForms 外壳）+ **Microsoft Edge WebView2** 渲染界面，不是 Electron；崩溃栈里是 `Microsoft.Web.WebView2.Core`
-  - **壁垒**：Wine 的 `dcomp.dll` 仅 58KB、只导出 4 个函数，`DCompositionCreateDevice` 是 fixme；WebView2 ≥110 建控制器即需 DComp，Chromium 直接 CHECK 崩（`0x80000003`）
-  - **解法**：WebView2 **109 固定版运行时**（NuGet `webview2.runtime.x64` 109.0.1518.78，109 是最后支持 Win7 的版本，带非 DComp 路径）+ Chromium 标志 `--disable-direct-composition --disable-gpu-compositing`
-  - 标志必须写 Wine 前缀 **HKLM** 策略 `HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments`（值名 `*`）：Wine 下进程是 high integrity，WebView2 忽略环境变量与 HKCU；改完若标志不生效，删 `AppData\Local\Lumo\WebView2-admin` 强制重建环境
-  - 落地：`~/.local/opt/lumo/app`（程序）+ `~/.local/opt/lumo/wv2-109`（运行时 444M），Wine 前缀 `~/.local/share/lumo/prefix`（498M，含 NotoSansCJK 字体）
-  - 入口：`~/.local/bin/lumo` 启动（`wine explorer /desktop=lumo,1368x894`）、`~/.local/bin/lumo-ctl` 控制（list / pick / set / stop / start / status / refresh）、桌面项 `~/.local/share/applications/lumo.desktop`
-  - **遗留**：窗口画面贴不上去（DComp 缺失，窗口内只有页面背景色，标题栏中文仍是豆腐），但渲染器与 JS 正常；故 UI 不可见，用 `lumo-ctl` 走 WebView2 调试端口 9222 驱动界面；灯效列表是虚拟滚动，需滚动采集（366 个，缓存 `~/.cache/lumo/effects.json`，`lumo-ctl refresh` 重建）
-  - 键盘 hidraw 早已放通：`/etc/udev/rules.d/99-langtu-t87u.rules`（0c45:80a1 → MODE 0666，2026-10-08 建）
-  - 未做：Pro 未破解（用户问过，已拒）；未加 niri 快捷键绑定
-  - 跨系统踩坑：`/mnt/WindowsC` 的 ntfs3 把文件 `stat` 报成 0 块，`cp` 走 SEEK_HOLE 会抄出全零文件；跨盘复制必须用 `cat` 或 `tar -cf - | tar -xf -`
+- **Lumo 装过又卸了 · 自研键盘灯效 t87light (2026-11-30)**:
+  - 用户先要装 Lumo（lumo.show，第三方键盘实时灯效，只有 Windows/macOS 版）。Wine 方案能跑（.NET 8 自包含 + WebView2 109 固定版运行时 + `--disable-direct-composition --disable-gpu-compositing` 写 HKLM 策略 + Wine 虚拟桌面），但**窗口画面贴不上去**（Wine 的 dcomp 是空实现，WebView2 ≥110 直接 CHECK 崩 0x80000003），只能靠 CDP 驱动看不见的界面 —— 用户觉得别扭，要求卸载改自研
+  - 已彻底卸载：`~/.local/opt/lumo`、`~/.local/share/lumo`（Wine 前缀 499M）、`~/.cache/lumo`、`~/tmp/lumo`、`~/tmp/proto` 及三个入口文件，chezmoi 源仓库同名文件与提交（`89c3255`）
+  - **逆向得到的按键灯协议（狼途 T87 Ultra / 0C45:80A1，SONiX 方案）**：
+    - 灯控接口：4 个 hidraw 中描述符含 `06 68 FF`（厂商页 0xFF68）且带 64 字节输出报告的那个（实测 `/dev/hidraw5`，另三个是键盘/多媒体/`06 67 FF` 输入页）
+    - 帧报文 65 字节：`00 AA 32 38 <偏移lo> <偏移hi> 00 <末包则01> 00` + 14 × [LED 索引, 色A, 色B, 色C]；偏移 = 起始索引 × 4；112 个灯位分 8 包
+    - 初始化：先写 65 个 `00`，再写 `00 AA 10 38`（设备信息查询，设备回 `00 55 10 38 …`），之后持续推帧；停止推帧约 10 秒后键盘自动回板载灯效（无需复位报文）
+    - 抓包手法：`LD_PRELOAD` 拦截 hidraw 的 `write()` 与 `ioctl(HIDIOCSOUTPUT)`（gcc 编译 16KB 的 .so，用环境变量指定日志路径）；比 strace 省事，本机 ptrace_scope 会挡 ptrace
+  - 新工具 `~/.local/bin/t87light`（纯标准库直写 hidraw，无 Wine）：solid / rainbow / wave / breathe / cycle / off / test / probe，带 `--order` 字节序、`-b` 亮度、`-s` 速度、`-f` fps
+  - 环境坑（沿用）：`/mnt/WindowsC` 的 ntfs3 把文件 `stat` 报成 0 块，`cp` 走 SEEK_HOLE 会抄出全零文件，跨盘复制必须用 `cat` 或 `tar`
 
 - **ReveriePaint v1.11.4 发布收尾 (2026-11-29, 已完成)**:
   - Antigravity 会话 `ReveriePaint Relay Nodes Addition` 在提交 `16fa3c43` / 标签 `v1.11.4` 后因 429 配额中断，剩余「监控 release.yml 并更新 Release 说明」由本会话接续
