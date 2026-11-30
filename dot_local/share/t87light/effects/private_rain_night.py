@@ -19,7 +19,7 @@ MAIN_END = 87        # 0..86 主键区
 NAV_START = 87       # 87..111 导航区
 ROW_ASPECT = 1.35    # 行距比列距大（键更宽），算圆时把 dy 放大
 MAX_RIPPLES = 3
-NAV_REFLECT_DELAY = 0.35
+NAV_REFLECT_DELAY = 0.50
 NAV_LEVEL = 0.18
 
 
@@ -71,6 +71,8 @@ class RainNight(Effect):
         self._glow = [[0.0, 0.0, 0.0] for _ in range(LEDS)]
         self._buf = [(0.0, 0.0, 0.0)] * LEDS
 
+        self._nav_drops = []        # 导航区独立小雨滴
+        self._next_nav_drop = random.uniform(1.0, 3.5)
         self._hist = []             # (t, activity) 供导航区延迟反光
         self._activity = 0.0
 
@@ -82,6 +84,7 @@ class RainNight(Effect):
         self._color_key = None
         self._base_h = 0.57
         self._base_s = 0.85
+        self._white = 0.0
 
     # ---------------------------------------------------------- 工具
 
@@ -95,10 +98,11 @@ class RainNight(Effect):
             return
         self._color_key = key
         h, s, v = rgb_to_hsv(*key)
-        if s < 0.10:
-            h = 0.57
+        if v <= 0.02:                      # 纯黑时退回默认水色
+            h, s = 0.57, 0.55
         self._base_h = h
-        self._base_s = clamp(0.72 + s * 0.22, 0.72, 0.95)
+        self._base_s = clamp(s, 0.0, 0.95)              # 跟随色盘, 不再强行染色
+        self._white = clamp(1.0 - s * 1.2, 0.0, 1.0)     # 越白越需要提亮
 
     def _spawn(self):
         for _ in range(6):
@@ -164,6 +168,26 @@ class RainNight(Effect):
             self._spawn()
             self._next_drop += random.uniform(1.0, 2.0)
 
+        # 导航区雨滴推进
+        self._next_nav_drop -= dt * speed
+        if self._next_nav_drop <= 0.0 and len(self._nav_drops) < 2:
+            self._nav_drops.append([
+                random.uniform(0.0, LEDS - NAV_START - 1),
+                0.0,
+                random.uniform(1.4, 2.3),
+                random.uniform(2.8, 4.2),
+                random.uniform(0.55, 0.85),
+                random.uniform(0.8, 1.2),
+                random.uniform(-0.04, 0.04),
+            ])
+            self._next_nav_drop = random.uniform(3.2, 6.0)
+        keep_nav = []
+        for nd in self._nav_drops:
+            nd[1] += dt * speed
+            if nd[1] < nd[2]:
+                keep_nav.append(nd)
+        self._nav_drops = keep_nav
+
         # 涟漪推进
         alive = []
         for rp in self._ripples:
@@ -188,14 +212,41 @@ class RainNight(Effect):
 
             if i < MAIN_END:
                 bh = base_h + flow * 0.045
-                bs = clamp(base_s * (0.92 - 0.06 * flow), 0.6, 0.98)
-                bv = 0.315 + 0.06 * flow
+                bs = clamp(base_s * (0.92 - 0.06 * flow), 0.0, 0.98)
+                bv = 0.315 + 0.06 * flow + 0.17 * self._white
             else:
                 # ---------- 导航区：延迟的远处反光
-                bh = base_h + 0.02 + flow * 0.02
-                bs = clamp(base_s * 0.55, 0.35, 0.7)
-                bv = 0.055 + 0.028 * (flow * 0.5 + 0.5)
+                bh = base_h + 0.015 + flow * 0.03
+                bs = clamp(base_s * 0.80, 0.0, 0.95)
+                bv = 0.205 + 0.055 * (flow * 0.5 + 0.5) + 0.16 * self._white
             r, g, b = hsv(bh, bs, bv)
+            if i >= NAV_START:
+                bx = i - NAV_START
+                for ncx, nage, nlife, nspd, nstr, nwidth, nhue in self._nav_drops:
+                    nradius = nage * nspd
+                    ndist = abs(bx - ncx)
+                    if ndist > nradius + nwidth * 3.5:
+                        continue
+                    nk = nage / nlife
+                    nfade = (1.0 - nk) * (1.0 - nk)
+                    if nage < 0.1:
+                        nfade *= nage / 0.1
+                    ndiff = ndist - nradius
+                    nring = math.exp(-(ndiff * ndiff) / (2.0 * nwidth * nwidth))
+                    nring /= (1.0 + nradius * 0.25)
+                    nsplash = 0.0
+                    if nage < 0.45:
+                        nsplash = math.exp(-(ndist * ndist) / 0.9) * math.exp(-nage * 7.5)
+                    ne = (nring * 0.70 + nsplash * 1.0) * nstr * nfade
+                    if ne <= 0.006:
+                        continue
+                    nc = hsv(base_h + nhue - 0.03 * nk,
+                             clamp(base_s * 0.90, 0.0, 1.0),
+                             clamp(ne * (1.0 + 0.4 * self._white), 0.0, 0.92))
+                    r += nc[0]
+                    g += nc[1]
+                    b += nc[2]
+                    ripple_glow += ne * 0.5
 
             # ---------- 涟漪叠加（只发生在主键区）
             if i < MAIN_END:
@@ -220,8 +271,8 @@ class RainNight(Effect):
                     if e <= 0.006:
                         continue
                     rh = base_h + hue_off - 0.035 * k + 0.02 * splash
-                    rc = hsv(rh, clamp(base_s * (1.0 - 0.30 * splash), 0.35, 1.0),
-                             clamp(e, 0.0, 0.95))
+                    rc = hsv(rh, clamp(base_s * (1.0 - 0.30 * splash), 0.0, 1.0),
+                             clamp(e * (1.0 + 0.55 * self._white), 0.0, 0.98))
                     r += rc[0]
                     g += rc[1]
                     b += rc[2]
@@ -259,8 +310,8 @@ class RainNight(Effect):
             for i in range(NAV_START, LEDS):
                 x = i - NAV_START
                 shade = 0.72 + 0.28 * math.sin(x * 0.7 + tt * 0.8)
-                amp = clamp(delayed * 0.17 * shade, 0.0, 0.19)
-                c = hsv(base_h + 0.015, clamp(base_s * 0.7, 0.4, 0.85), amp)
+                amp = clamp(delayed * 0.42 * shade, 0.0, 0.46)
+                c = hsv(base_h + 0.015, clamp(base_s * 0.8, 0.0, 0.9), amp)
                 pr, pg, pb = self._buf[i]
                 self._buf[i] = (clamp(pr + c[0]), clamp(pg + c[1]), clamp(pb + c[2]))
 
