@@ -18,7 +18,12 @@
     - `~/.local/bin/t87light_core.py` 内核：设备探测（按厂商页 0xFF68 + 64 字节输出报告命中 `hidraw5`）、帧打包、**33 个灯效分 4 组**（算法思路参考 OpenRGBEffectsPlugin 与 WLED fx）——基础(关闭/常亮/呼吸/心跳/色相循环/渐变/彩虹/彩虹呼吸)、流动(彩虹流光/波浪/彗星/跑马灯/扫描线/追光/双色对流/扫光/光点往返/滚屏)、动感(流星雨/烟花/涟漪/闪电/气泡/抛球/星光闪烁/烈焰/等离子)、氛围(极光/日出/星空/流云/层叠/马赛克)；GUI 按 `GROUPS` 自动分组渲染
     - `~/.local/bin/t87light` 命令行版（effect/color + `-b` 亮度 `-s` 速度 `-f` fps `-d` 秒数，`t87light list` 列全部）
     - `~/.local/bin/t87light-gui` PySide6 图形界面 + `~/.local/share/applications/t87light.desktop`：莫兰迪配色直接读 `~/.config/noctalia/colors.json`（primary/surface 等键），左侧灯效卡片、右侧亮度/速度/帧率滑杆与配色选择、112 灯位实时预览，配置存 `~/.config/t87light/config.json`，空格开始/停止、Ctrl+Q 退出
+
+
     - 颜色字节序实测为 RGB（首字节是红），已固化在 core 的 ORDER
+    - 插件系统：`~/.local/share/t87light/effects/*.py` 启动时自动加载（继承 `Effect`，类属性 name/label/needs_color/tint，`frame(t, dt)` 返回 112 个 RGB，`reset()` 可重复调用），界面自动多出「扩展」组；示例 `effects/example_helix.py`（双螺旋）
+    - `~/.local/bin/t87light-check` 插件自检：判长度/越界/异常/同名冲突/平均帧耗时（1.5ms 预算），`t87light-check -v` 带首帧色值
+    - 给其他 AI 写灯效的提示词已备好：`~/.local/share/t87light/EFFECT-PROMPT.md`（接口契约 + 硬件模型 + 质量要求），产出丢进 effects 目录即可用
   - 环境坑（沿用）：`/mnt/WindowsC` 的 ntfs3 把文件 `stat` 报成 0 块，`cp` 走 SEEK_HOLE 会抄出全零文件，跨盘复制必须用 `cat` 或 `tar`
 
 - **ReveriePaint v1.11.4 发布收尾 (2026-11-29, 已完成)**:

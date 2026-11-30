@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""t87light-check — 灯效插件自检
+
+用法：
+  t87light-check 文件.py        校验一个插件文件
+  t87light-check --all          校验插件目录里全部文件
+  t87light-check -v 文件.py     额外打印每帧耗时与首帧颜色
+
+检查项：
+  能导入 / 类继承 Effect / name 唯一 / reset 幂等 /
+  frame 返回 112 个 0-255 数值 / 连续 300 帧不抛异常 / 平均帧耗时 < 1.5ms
+"""
+
+import importlib.util
+import os
+import statistics
+import sys
+import time
+
+import t87light_core as core
+
+BUDGET_MS = 1.5
+FRAMES = 300
+
+
+def check_file(path, verbose=False):
+    if not os.path.isfile(path):
+        return False, [f"文件不存在: {path}"], []
+    modname = "t87_check_" + os.path.basename(path)[:-3].replace("-", "_")
+    try:
+        spec = importlib.util.spec_from_file_location(modname, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as e:
+        return False, [f"导入失败: {type(e).__name__}: {e}"], []
+
+    classes = [o for o in vars(mod).values()
+               if isinstance(o, type) and issubclass(o, core.Effect)
+               and o is not core.Effect and o.__module__ == modname]
+
+    if not classes:
+        return False, ["没找到继承 Effect 的类"], []
+
+    report, problems, seen = [], [], set()
+    for cls in classes:
+        name = getattr(cls, "name", "")
+        label = getattr(cls, "label", "")
+        tag = f"{cls.__name__}(name={name!r}, label={label!r})"
+        if not name or not isinstance(name, str):
+            problems.append(f"{tag}: 缺 name")
+            continue
+        if not label:
+            problems.append(f"{tag}: 缺 label")
+            continue
+        builtin = {c.name for c in core.ORDERED if c not in core.PLUGINS}
+        if name in builtin:
+            problems.append(f"{tag}: name 与内置灯效冲突")
+            continue
+        if name in seen:
+            problems.append(f"{tag}: 同一个文件里 name 重复")
+            continue
+        seen.add(name)
+        try:
+            fx = cls()
+            fx.reset()
+            fx.reset()
+            t = 0.0
+            worst = None
+            total = []
+            for i in range(FRAMES):
+                dt = 1.0 / 30.0
+                t += dt
+                t0 = time.perf_counter()
+                cols = fx.frame(t, dt)
+                cost = (time.perf_counter() - t0) * 1000.0
+                total.append(cost)
+                worst = cost if worst is None else max(worst, cost)
+                if not isinstance(cols, (list, tuple)) or len(cols) != core.LEDS:
+                    problems.append(f"{tag}: 第 {i} 帧长度 {len(cols) if hasattr(cols,'__len__') else '?'} != {core.LEDS}")
+                    break
+                for c in cols:
+                    try:
+                        r, g, b = c
+                    except Exception:
+                        problems.append(f"{tag}: 第 {i} 帧颜色格式不对 {c!r}")
+                        break
+                    for v in (r, g, b):
+                        if not isinstance(v, (int, float)) or v != v or v < -1 or v > 256:
+                            problems.append(f"{tag}: 第 {i} 帧颜色越界 {c!r}")
+                            break
+            else:
+                avg = statistics.mean(total)
+                ok = avg <= BUDGET_MS
+                report.append(f"{tag} 平均 {avg:.3f}ms 最差 {worst:.3f}ms "
+                              f"{'OK' if ok else '偏慢'}")
+                if not ok:
+                    problems.append(f"{tag}: 平均帧耗时 {avg:.2f}ms 超过 {BUDGET_MS}ms")
+                if verbose:
+                    first = fx.frame(0.0, 1 / 30)
+                    report.append("  首帧前 6 个灯: " +
+                                  " ".join("%02x%02x%02x" % tuple(int(v) for v in c)
+                                           for c in first[:6]))
+        except Exception as e:
+            problems.append(f"{tag}: 运行出错 {type(e).__name__}: {e}")
+
+    print(f"{os.path.basename(path)}: 发现 {len(classes)} 个灯效类")
+    for line in report:
+        print("  " + line)
+    for p in problems:
+        print("  ✗ " + p)
+    return not problems, problems, classes
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("-")]
+    verbose = "-v" in sys.argv
+    if not args:
+        print(__doc__)
+        return 1
+    if "-all" in sys.argv or "--all" in sys.argv:
+        d = core.PLUGIN_DIR
+        files = [os.path.join(d, f) for f in sorted(os.listdir(d))
+                 if f.endswith(".py") and not f.startswith("_")] if os.path.isdir(d) else []
+        if not files:
+            print(f"插件目录是空的: {d}")
+            return 1
+    else:
+        files = args
+
+    ok = True
+    for f in files:
+        good, problems, _ = check_file(f, verbose)
+        ok = ok and good
+        print()
+    print("全部通过" if ok else "有问题，见上面 ✗")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

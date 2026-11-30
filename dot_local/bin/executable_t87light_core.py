@@ -801,3 +801,58 @@ GROUPS = [
 ]
 
 ORDERED = [c for _, group in GROUPS for c in group]
+
+
+# ---------------------------------------------------------------- 插件
+
+PLUGIN_DIR = os.path.expanduser("~/.local/share/t87light/effects")
+
+
+def load_plugins(directory=None):
+    """加载插件目录里的灯效类
+
+    每个 .py 文件里定义继承 Effect 的类即可（见 EFFECT-PROMPT.md）
+    返回 (类列表, 错误列表)
+    """
+    import importlib.util
+
+    directory = directory or PLUGIN_DIR
+    found, errors, names = [], [], set(EFFECTS)
+    if not os.path.isdir(directory):
+        return found, errors
+    for fn in sorted(os.listdir(directory)):
+        if not fn.endswith(".py") or fn.startswith("_"):
+            continue
+        path = os.path.join(directory, fn)
+        modname = "t87_plugin_" + fn[:-3].replace("-", "_")
+        try:
+            spec = importlib.util.spec_from_file_location(modname, path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception as e:                     # 插件炸了不能拖垮主程序
+            errors.append(f"{fn}: {type(e).__name__}: {e}")
+            continue
+        for obj in list(vars(mod).values()):
+            if (isinstance(obj, type) and issubclass(obj, Effect)
+                    and obj is not Effect and obj.__module__ == modname):
+                name = getattr(obj, "name", "")
+                if not isinstance(name, str) or not name:
+                    errors.append(f"{fn}: {obj.__name__} 缺 name")
+                    continue
+                if name in names:
+                    errors.append(f"{fn}: name 重复 {name}")
+                    continue
+                if not getattr(obj, "label", ""):
+                    obj.label = name
+                if not getattr(obj, "tint", None):
+                    obj.tint = ((200, 200, 200), (120, 120, 120))
+                names.add(name)
+                found.append(obj)
+    return found, errors
+
+
+PLUGINS, PLUGIN_ERRORS = load_plugins()
+if PLUGINS:
+    GROUPS.append(("扩展", PLUGINS))
+    ORDERED.extend(PLUGINS)
+    EFFECTS.update({c.name: c for c in PLUGINS})
