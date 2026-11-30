@@ -447,11 +447,357 @@ class Visor(Effect):
         return self._out(out)
 
 
+# ------------------------------------------------ 扩展特效（第二批）
+
+class RainbowBreathe(Effect):
+    name, label = "rainbow_breathe", "彩虹呼吸"
+    tint = ((255, 80, 160), (80, 200, 255))
+
+    def frame(self, t, dt):
+        k = 0.28 + 0.72 * (0.5 - 0.5 * math.cos(t * self.speed * 1.8))
+        return self._out([hsv(i / LEDS, 0.9, k) for i in range(LEDS)])
+
+
+class Chase(Effect):
+    """剧场追光：亮暗相间的块滚动"""
+    name, label = "chase", "追光"
+    needs_color = True
+
+    def frame(self, t, dt):
+        off = int(t * self.speed * 16) % 6
+        return self._out([self.color if (i + off) % 6 < 3 else (6, 6, 6)
+                          for i in range(LEDS)])
+
+
+class TwoColor(Effect):
+    name, label = "twocolor", "双色对流"
+    tint = ((60, 200, 255), (255, 90, 120))
+
+    def frame(self, t, dt):
+        a = self.color
+        b = hsv(colorsys.rgb_to_hsv(*[c / 255 for c in a])[0] + 0.5)
+        out = []
+        for i in range(LEDS):
+            k = (i / LEDS - t * self.speed * 0.35) % 1.0
+            wave = 0.5 + 0.5 * math.cos(k * math.tau)
+            out.append((a[c] * wave + b[c] * (1 - wave) for c in range(3)))
+        return self._out(out)
+
+
+class Wipe(Effect):
+    name, label = "wipe", "扫光"
+    needs_color = True
+
+    def frame(self, t, dt):
+        pos = (t * self.speed * 0.45) % 1.0
+        out = []
+        for i in range(LEDS):
+            k = i / LEDS
+            d = pos - k
+            if d >= 0:
+                v = 1.0 if d < 0.04 else 0.45
+            else:
+                v = 0.08
+            out.append(tuple(c * v for c in self.color))
+        return self._out(out)
+
+
+class Meteors(Effect):
+    name, label = "meteors", "流星雨"
+    tint = ((255, 255, 255), (120, 170, 255))
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reset()
+
+    def reset(self):
+        self.items = []
+        for _ in range(5):
+            self.items.append([random.uniform(0, LEDS), random.uniform(18, 42),
+                               random.uniform(0.4, 1.0),
+                               random.uniform(0.0, 0.16)])
+
+    def frame(self, t, dt):
+        step = dt * self.speed
+        out = [(3, 3, 8)] * LEDS
+        for m in self.items:
+            m[0] = (m[0] + m[1] * step) % (LEDS + 16)
+            hue = 0.55 + m[3]
+            for d in range(12):
+                pos = int(m[0]) - d
+                if 0 <= pos < LEDS:
+                    k = (1 - d / 12.0) ** 2 * m[2]
+                    c = hsv(hue, 0.25, 1.0)
+                    cur = out[pos]
+                    out[pos] = (max(cur[0], c[0] * k), max(cur[1], c[1] * k),
+                                max(cur[2], c[2] * k))
+        return self._out(out)
+
+
+class Fireworks(Effect):
+    name, label = "fireworks", "烟花"
+    tint = ((255, 200, 80), (255, 60, 140))
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reset()
+
+    def reset(self):
+        self.bursts = []
+        self.next_at = 0.0
+
+    def frame(self, t, dt):
+        if t >= self.next_at:
+            self.bursts.append((random.randrange(LEDS), t,
+                                random.uniform(0.7, 1.2), hsv(random.random())))
+            self.next_at = t + random.uniform(0.35, 0.9) / self.speed
+        out = [(2, 2, 6)] * LEDS
+        keep = []
+        for center, born, life, col in self.bursts:
+            age = t - born
+            if age >= life:
+                continue
+            keep.append((center, born, life, col))
+            radius = age / life * LEDS * 0.5
+            k = (1 - age / life) ** 1.5
+            for i in range(LEDS):
+                d = abs(i - center)
+                if abs(d - radius) < 2.5:
+                    cur = out[i]
+                    out[i] = (max(cur[0], col[0] * k), max(cur[1], col[1] * k),
+                              max(cur[2], col[2] * k))
+        self.bursts = keep
+        return self._out(out)
+
+
+class Ripple(Effect):
+    name, label = "ripple", "涟漪"
+    tint = ((120, 255, 220), (60, 120, 255))
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reset()
+
+    def reset(self):
+        self.ripples = []
+        self.next_at = 0.0
+
+    def frame(self, t, dt):
+        if t >= self.next_at:
+            self.ripples.append((random.randrange(LEDS), t, random.uniform(1.2, 2.2),
+                                 hsv(random.random(), 0.75, 1.0)))
+            self.next_at = t + random.uniform(0.5, 1.4) / self.speed
+        out = [(2, 4, 8)] * LEDS
+        keep = []
+        for center, born, life, col in self.ripples:
+            age = t - born
+            if age >= life:
+                continue
+            keep.append((center, born, life, col))
+            radius = age / life * LEDS
+            k = (1 - age / life) ** 1.2
+            for i in range(LEDS):
+                if abs(abs(i - center) - radius) < 1.6:
+                    out[i] = (col[0] * k, col[1] * k, col[2] * k)
+        self.ripples = keep
+        return self._out(out)
+
+
+class Lightning(Effect):
+    name, label = "lightning", "闪电"
+    tint = ((230, 240, 255), (140, 160, 255))
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reset()
+
+    def reset(self):
+        self.pattern = [(0, 0, 0)] * LEDS
+        self.until = 0.0
+        self.next_at = 0.3
+
+    def frame(self, t, dt):
+        if t >= self.next_at:
+            self.pattern = [(0, 0, 0)] * LEDS
+            base = random.randrange(LEDS - 30)
+            for _ in range(random.randint(4, 10)):
+                start = base + random.randrange(26)
+                for i in range(start, min(LEDS, start + random.randint(2, 9))):
+                    v = random.uniform(0.6, 1.0)
+                    self.pattern[i] = (v * 235, v * 242, 255)
+            self.until = t + random.uniform(0.05, 0.12)
+            self.next_at = t + random.uniform(0.6, 2.4) / self.speed
+        if t < self.until:
+            return self._out([(c[0] * 0.9, c[1] * 0.9, c[2]) for c in self.pattern])
+        return self._out([(c[0] * 0.06, c[1] * 0.06, c[2] * 0.1) for c in self.pattern])
+
+
+class Bubbles(Effect):
+    name, label = "bubbles", "气泡"
+    tint = ((120, 220, 255), (200, 160, 255))
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reset()
+
+    def reset(self):
+        self.items = []
+
+    def frame(self, t, dt):
+        if len(self.items) < 9 and random.random() < dt * 4 * self.speed:
+            self.items.append([random.uniform(0, LEDS), random.uniform(-1, 1),
+                               random.uniform(0.35, 1.0), random.uniform(0, 6.28),
+                               hsv(random.uniform(0.45, 0.62), 0.5, 1.0)])
+        out = [(2, 6, 10)] * LEDS
+        keep = []
+        for b in self.items:
+            b[2] -= dt * 0.35
+            b[3] += dt * 2.0
+            pos = b[0] + math.sin(b[3]) * 1.6
+            if b[2] <= 0:
+                continue
+            keep.append(b)
+            i = int(pos) % LEDS
+            out[i] = tuple(c * b[2] for c in b[4])
+        self.items = keep
+        return self._out(out)
+
+
+class Juggle(Effect):
+    name, label = "juggle", "抛球"
+    tint = ((255, 120, 60), (90, 200, 255))
+
+    def frame(self, t, dt):
+        out = [(2, 2, 6)] * LEDS
+        for k in range(3):
+            pos = (math.sin(t * self.speed * 1.3 + k * math.tau / 3) * 0.5 + 0.5) * (LEDS - 1)
+            i = int(pos)
+            out[i] = hsv(k / 3.0)
+            if i + 1 < LEDS:
+                out[i + 1] = tuple(v * 0.35 for v in hsv(k / 3.0))
+        return self._out(out)
+
+
+class Sinelon(Effect):
+    name, label = "sinelon", "光点往返"
+    needs_color = True
+
+    def frame(self, t, dt):
+        pos = (math.sin(t * self.speed * 1.1) * 0.5 + 0.5) * (LEDS - 1)
+        out = []
+        for i in range(LEDS):
+            d = abs(i - pos)
+            k = max(0.0, 1 - d / 9.0) ** 2
+            out.append(tuple(c * k for c in self.color))
+        return self._out(out)
+
+
+class Starry(Effect):
+    name, label = "starry", "星空"
+    tint = ((255, 255, 255), (150, 170, 255))
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reset()
+
+    def reset(self):
+        self.stars = [[random.randrange(LEDS), random.uniform(0, math.tau),
+                       random.uniform(0.6, 2.2), random.uniform(0.4, 1.0)]
+                      for _ in range(28)]
+
+    def frame(self, t, dt):
+        out = [(2, 3, 9)] * LEDS
+        for idx, ph, spd, gain in self.stars:
+            v = (0.5 + 0.5 * math.sin(t * spd * self.speed + ph)) ** 2 * gain
+            out[idx] = (v * 255, v * 250, v * 235)
+        return self._out(out)
+
+
+class Noise(Effect):
+    """流云：一维平滑随机场向一侧漂移"""
+    name, label = "noise", "流云"
+    tint = ((120, 200, 255), (200, 150, 255))
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.reset()
+
+    def reset(self):
+        self.field = [random.random() for _ in range(LEDS)]
+
+    def frame(self, t, dt):
+        f = self.field
+        nh = [random.random() for _ in range(LEDS)]
+        for _ in range(int(6 * self.speed)):
+            f = [(f[i] * 0.72 + f[(i - 1) % LEDS] * 0.14 + f[(i + 1) % LEDS] * 0.14)
+                 for i in range(LEDS)]
+        shift = int(t * self.speed * 22) % LEDS
+        out = []
+        for i in range(LEDS):
+            v = f[(i + shift) % LEDS]
+            hue = 0.52 + 0.16 * (v - 0.5) * 2
+            out.append(hsv(hue, 0.55, 0.15 + 0.85 * v))
+        return self._out(out)
+
+
+class Stack(Effect):
+    name, label = "stack", "层叠"
+    tint = ((255, 180, 90), (255, 80, 160))
+
+    def frame(self, t, dt):
+        out = []
+        base = int(t * self.speed * 10) % LEDS
+        for i in range(LEDS):
+            d = (i - base) % LEDS
+            band = d // 14
+            out.append(hsv((band * 0.13) % 1.0, 0.75, 0.85 if d % 14 < 12 else 0.25))
+        return self._out(out)
+
+
+class Mosaic(Effect):
+    name, label = "mosaic", "马赛克"
+    tint = ((90, 200, 255), (255, 200, 90))
+
+    def frame(self, t, dt):
+        blk = 7
+        out = []
+        for i in range(LEDS):
+            b = i // blk
+            hue = (b * 0.07 + t * self.speed * 0.12) % 1.0
+            v = 0.45 + 0.5 * math.sin(t * self.speed * 2 + b * 0.9)
+            out.append(hsv(hue, 0.7, 0.25 + 0.7 * v))
+        return self._out(out)
+
+
+class Scroll(Effect):
+    name, label = "scroll", "滚屏"
+    tint = ((255, 220, 120), (120, 220, 255))
+
+    def frame(self, t, dt):
+        pat = [1, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 1]
+        sh = int(t * self.speed * 20) % len(pat)
+        out = []
+        for i in range(LEDS):
+            on = pat[(i + sh) % len(pat)]
+            out.append(hsv(i / LEDS * 0.5 + 0.45, 0.55, 1.0) if on
+                       else (3, 3, 6))
+        return self._out(out)
+
+
 EFFECTS = {c.name: c for c in (
-    Off, Solid, Breathe, Heartbeat, Rainbow, RainbowFlow, Wave, Comet,
-    Marquee, Sparkle, Fire, Plasma, Cycle, Gradient, Aurora, Sunrise, Visor,
+    Off, Solid, Breathe, Heartbeat, Cycle, Gradient, Rainbow, RainbowBreathe,
+    RainbowFlow, Wave, Comet, Marquee, Visor, Chase, TwoColor, Wipe, Meteors,
+    Fireworks, Ripple, Lightning, Bubbles, Juggle, Sinelon, Starry, Noise,
+    Stack, Mosaic, Scroll, Sparkle, Fire, Plasma, Aurora, Sunrise,
 )}
 
-ORDERED = [Off, Solid, Breathe, Heartbeat, Cycle, Gradient, Rainbow,
-           RainbowFlow, Wave, Comet, Marquee, Visor, Sparkle, Fire, Plasma,
-           Aurora, Sunrise]
+GROUPS = [
+    ("基础", [Off, Solid, Breathe, Heartbeat, Cycle, Gradient, Rainbow, RainbowBreathe]),
+    ("流动", [RainbowFlow, Wave, Comet, Marquee, Visor, Chase, TwoColor, Wipe,
+              Sinelon, Scroll]),
+    ("动感", [Meteors, Fireworks, Ripple, Lightning, Bubbles, Juggle, Sparkle,
+              Fire, Plasma]),
+    ("氛围", [Aurora, Sunrise, Starry, Noise, Stack, Mosaic]),
+]
+
+ORDERED = [c for _, group in GROUPS for c in group]
