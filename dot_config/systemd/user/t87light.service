@@ -1,0 +1,14 @@
+[Unit]
+Description=T87 键盘灯效守护进程
+Documentation=file:///home/lanrhyme/MEMORY.md
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/lanrhyme/.local/bin/t87lightd
+Restart=on-failure
+RestartSec=3
+Nice=5
+
+[Install]
+WantedBy=default.target

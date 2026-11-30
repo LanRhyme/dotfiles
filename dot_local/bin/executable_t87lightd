@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""t87lightd — 键盘灯效常驻守护进程
+
+设计
+    读取 ~/.config/t87light/config.json 持续推帧，界面关掉也不影响
+    界面打开时会创建锁文件，守护进程自动让路；界面关闭后 1 秒内接管回来
+    配置文件改动（灯效/颜色/参数）会被实时热加载
+
+用法
+    t87lightd              前台跑（调试用）
+    t87lightd --once       推一帧就退出（自检）
+    systemctl --user start|stop|restart t87light
+"""
+
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import t87light_core as core          # noqa: E402
+
+CONFIG = Path.home() / ".config/t87light/config.json"
+LOCK = Path(f"/run/user/{os.getuid()}/t87light-gui.lock")
+
+DEFAULT_CFG = {
+    "effect": "rain_night", "color": "99d6ff", "brightness": 100,
+    "speed": 1.0, "fps": 30, "running": True, "params": {},
+}
+
+
+def log(msg):
+    print(f"[t87lightd] {msg}", flush=True)
+
+
+def load_cfg():
+    cfg = dict(DEFAULT_CFG)
+    cfg["params"] = {}
+    try:
+        cfg.update(json.loads(CONFIG.read_text()))
+    except Exception:
+        pass
+    if not isinstance(cfg.get("params"), dict):
+        cfg["params"] = {}
+    return cfg
+
+
+def gui_active():
+    """界面在前台时让路"""
+    try:
+        pid = int(LOCK.read_text().strip())
+    except Exception:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class Runner:
+    def __init__(self):
+        self.panel = None
+        self.cfg = load_cfg()
+        self.cfg_mtime = self._mtime()
+        self.effect = None
+        self.effect_name = None
+        self.t0 = self.last = time.time()
+        self._build_effect()
+        self._open_panel()
+
+    # ---------------------------------------------------------- 资源
+
+    @staticmethod
+    def _mtime():
+        try:
+            return CONFIG.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    def _open_panel(self):
+        try:
+            self.panel = core.Panel(fps=int(self.cfg.get("fps", 30)))
+            log(f"设备 {self.panel.path} · {self.cfg['effect']}")
+            return True
+        except Exception as e:
+            self.panel = None
+            log(f"设备不可用：{e}")
+            return False
+
+    def _build_effect(self):
+        cls = core.EFFECTS.get(self.cfg["effect"])
+        if cls is None:
+            cls = core.RainbowFlow
+        values = self.cfg["params"].get(cls.name, {})
+        self.effect = cls(color=core.hex2rgb(self.cfg["color"]),
+                          speed=float(self.cfg["speed"]),
+                          brightness=float(self.cfg["brightness"]),
+                          params=values)
+        self.effect.reset()
+        self.effect_name = cls.name
+        self.t0 = self.last = time.time()
+        log(f"灯效 {cls.label}")
+
+    def _apply_cfg(self):
+        self.cfg = load_cfg()
+        cfg = self.cfg
+        if self.panel:
+            self.panel.delay = 1.0 / max(1, int(cfg.get("fps", 30)))
+        if cfg["effect"] != self.effect_name or self.effect is None:
+            self._build_effect()
+        else:
+            self.effect.color = core.hex2rgb(cfg["color"])
+            self.effect.speed = max(0.05, float(cfg["speed"]))
+            self.effect.brightness = float(cfg["brightness"])
+            self.effect.apply_params(cfg["params"].get(self.effect_name, {}))
+        self.cfg_mtime = self._mtime()
+
+    # ---------------------------------------------------------- 主循环
+
+    def step(self, now):
+        dt = now - self.last
+        self.last = now
+        if not self.cfg.get("running", True):
+            return False
+        if gui_active():
+            self.t0 += dt          # 界面在推帧，等他关了再接着走
+            return False
+        if not self.panel:
+            if now - getattr(self, "_last_try", 0) < 3.0:
+                return False
+            self._last_try = now
+            if not self._open_panel():
+                return False
+        try:
+            self.panel.show(self.effect.frame(now - self.t0, dt))
+        except OSError as e:
+            log(f"写入失败：{e}")
+            try:
+                self.panel.close()
+            except Exception:
+                pass
+            self.panel = None
+            return False
+        return True
+
+    def close(self):
+        if self.panel:
+            try:
+                self.panel.close()
+            except Exception:
+                pass
+            self.panel = None
+
+
+def main():
+    once = "--once" in sys.argv
+
+    if once:
+        r = Runner()
+        ok = r.step(time.time())
+        if r.panel:
+            try:
+                r.panel.show([(0, 0, 0)] * core.LEDS)
+            except OSError:
+                pass
+            r.close()
+        log("单帧自检完成" if ok else "单帧自检：当前不应推流")
+        return 0
+
+    stop = {"flag": False}
+
+    def on_signal(*_a):
+        stop["flag"] = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+
+    runner = Runner()
+    log("守护进程已启动")
+    while not stop["flag"]:
+        now = time.time()
+        if now - runner.cfg_mtime > 1.0 and runner._mtime() != runner.cfg_mtime:
+            runner._apply_cfg()
+        runner.step(now)
+        time.sleep(runner.panel.delay if runner.panel else 0.4)
+    runner.close()
+    log("已退出")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

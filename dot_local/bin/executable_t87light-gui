@@ -7,6 +7,7 @@
 """
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,7 @@ from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QGridLayout,
 import t87light_core as core
 
 CONFIG = Path.home() / ".config/t87light/config.json"
+LOCK = Path(f"/run/user/{__import__('os').getuid()}/t87light-gui.lock")
 PALETTE = Path.home() / ".config/noctalia/colors.json"
 
 GRID_W = 16
@@ -170,6 +172,7 @@ class Main(QMainWindow):
         self._apply_style()
         self._connect_device()
         self._select_effect(self.cfg["effect"], save=False)
+        self._hold_lock()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -314,7 +317,7 @@ class Main(QMainWindow):
         self.status.setObjectName("sub")
         foot.addWidget(self.status)
         foot.addStretch(1)
-        hint = QLabel("空格 开始/停止 · Ctrl+Q 退出")
+        hint = QLabel("空格 开始/停止 · 关闭窗口后灯效继续（后台守护）")
         hint.setObjectName("sub")
         foot.addWidget(hint)
         outer.addLayout(foot)
@@ -397,6 +400,21 @@ class Main(QMainWindow):
                                        border-radius: 4px; min-height: 30px; }}
         QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
         """)
+
+    def _hold_lock(self):
+        """界面在推帧时占锁，守护进程会自动让路"""
+        try:
+            LOCK.parent.mkdir(parents=True, exist_ok=True)
+            LOCK.write_text(str(os.getpid()))
+        except OSError:
+            pass
+
+    def _release_lock(self):
+        try:
+            if LOCK.exists() and LOCK.read_text().strip() == str(os.getpid()):
+                LOCK.unlink()
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ 设备
 
@@ -505,6 +523,8 @@ class Main(QMainWindow):
             if not self.panel:
                 return
         self.running = on
+        self.cfg["running"] = on
+        save_cfg(self.cfg)
         self.run_btn.setText("停止" if on else "开始")
         if on:
             self.effect.reset()
@@ -570,6 +590,7 @@ class Main(QMainWindow):
         save_cfg(self.cfg)
         if self.panel:
             self.panel.close()
+        self._release_lock()
         super().closeEvent(e)
 
 
