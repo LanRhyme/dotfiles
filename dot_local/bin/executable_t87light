@@ -263,7 +263,6 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        panel.show([(0, 0, 0)] * LEDS)
         panel.close()
         print("已停止，键盘约 10 秒后回到板载灯效")
     return 0
