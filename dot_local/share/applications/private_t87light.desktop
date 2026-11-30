@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=T87 灯效
+Name[en]=T87 Lighting
+Comment=狼途 T87 Ultra 键盘实时灯效
+Exec=/home/lanrhyme/.local/bin/t87light-gui
+Icon=input-keyboard
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=keyboard;rgb;light;灯效;键盘;
+StartupWMClass=t87light

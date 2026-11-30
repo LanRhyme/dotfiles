@@ -14,7 +14,11 @@
     - 帧报文 65 字节：`00 AA 32 38 <偏移lo> <偏移hi> 00 <末包则01> 00` + 14 × [LED 索引, 色A, 色B, 色C]；偏移 = 起始索引 × 4；112 个灯位分 8 包
     - 初始化：先写 65 个 `00`，再写 `00 AA 10 38`（设备信息查询，设备回 `00 55 10 38 …`），之后持续推帧；停止推帧约 10 秒后键盘自动回板载灯效（无需复位报文）
     - 抓包手法：`LD_PRELOAD` 拦截 hidraw 的 `write()` 与 `ioctl(HIDIOCSOUTPUT)`（gcc 编译 16KB 的 .so，用环境变量指定日志路径）；比 strace 省事，本机 ptrace_scope 会挡 ptrace
-  - 新工具 `~/.local/bin/t87light`（纯标准库直写 hidraw，无 Wine）：solid / rainbow / wave / breathe / cycle / off / test / probe，带 `--order` 字节序、`-b` 亮度、`-s` 速度、`-f` fps
+  - 新工具（纯标准库直写 hidraw，无 Wine、无 root）：
+    - `~/.local/bin/t87light_core.py` 内核：设备探测（按厂商页 0xFF68 + 64 字节输出报告命中 `hidraw5`）、帧打包、17 个灯效（算法思路参考 OpenRGBEffectsPlugin 与 WLED fx）：常亮/呼吸/心跳/色相循环/渐变/彩虹/彩虹流光/波浪/彗星/跑马灯/扫描线/星光闪烁/烈焰/等离子/极光/日出
+    - `~/.local/bin/t87light` 命令行版（effect/color + `-b` 亮度 `-s` 速度 `-f` fps `-d` 秒数，`t87light list` 列全部）
+    - `~/.local/bin/t87light-gui` PySide6 图形界面 + `~/.local/share/applications/t87light.desktop`：莫兰迪配色直接读 `~/.config/noctalia/colors.json`（primary/surface 等键），左侧灯效卡片、右侧亮度/速度/帧率滑杆与配色选择、112 灯位实时预览，配置存 `~/.config/t87light/config.json`，空格开始/停止、Ctrl+Q 退出
+    - 颜色字节序实测为 RGB（首字节是红），已固化在 core 的 ORDER
   - 环境坑（沿用）：`/mnt/WindowsC` 的 ntfs3 把文件 `stat` 报成 0 块，`cp` 走 SEEK_HOLE 会抄出全零文件，跨盘复制必须用 `cat` 或 `tar`
 
 - **ReveriePaint v1.11.4 发布收尾 (2026-11-29, 已完成)**:

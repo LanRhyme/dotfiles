@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""t87light-gui — 狼途 T87 Ultra 键盘灯效图形界面
+
+内核见 t87light_core.py（协议由 Lumo 实机报文逆向，灯效算法参考
+OpenRGBEffectsPlugin 与 WLED fx）。配色取自 ~/.config/noctalia/colors.json，
+跟着莫兰迪主题走。
+"""
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QIcon, QLinearGradient, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QMainWindow, QPushButton,
+                               QScrollArea, QSizePolicy, QSlider, QVBoxLayout,
+                               QWidget)
+
+import t87light_core as core
+
+CONFIG = Path.home() / ".config/t87light/config.json"
+PALETTE = Path.home() / ".config/noctalia/colors.json"
+
+FALLBACK = {
+    "surface": "#211f1c",
+    "surface_container_low": "#1c1a17",
+    "surface_container": "#37332f",
+    "surface_container_high": "#322e2a",
+    "surface_variant": "#2c2926",
+    "on_surface": "#f3f2f2",
+    "on_surface_variant": "#b5b3b0",
+    "primary": "#b0a69b",
+    "on_primary": "#221f1c",
+    "primary_container": "#584d41",
+    "on_primary_container": "#e7e6e4",
+    "primary_fixed": "#ddd9d4",
+    "outline": "#524e4b",
+}
+
+
+def palette():
+    p = dict(FALLBACK)
+    try:
+        j = json.loads(PALETTE.read_text())
+        p.update({k: v for k, v in j.items() if isinstance(v, str)})
+    except Exception:
+        pass
+    return p
+
+
+def load_cfg():
+    cfg = {"effect": "rainbow_flow", "color": "ff7043",
+           "brightness": 100, "speed": 1.0, "fps": 30}
+    try:
+        cfg.update(json.loads(CONFIG.read_text()))
+    except Exception:
+        pass
+    return cfg
+
+
+def save_cfg(cfg):
+    try:
+        CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+class LedStrip(QWidget):
+    """112 个灯位的实时预览（横向两条）"""
+
+    ROWS = 2
+
+    def __init__(self):
+        super().__init__()
+        self.colors = [(0, 0, 0)] * core.LEDS
+        self.setMinimumHeight(72)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def set_colors(self, colors):
+        self.colors = colors
+        self.update()
+
+    def paintEvent(self, _e):
+        w, h = self.width(), self.height()
+        per_row = core.LEDS // self.ROWS
+        gap = 2.0
+        cw = max(1.0, (w - gap * (per_row - 1)) / per_row)
+        ch = (h - gap * (self.ROWS - 1)) / self.ROWS
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        for row in range(self.ROWS):
+            for col in range(per_row):
+                idx = row * per_row + col
+                r, g, b = (int(v) for v in self.colors[idx])
+                x = col * (cw + gap)
+                y = row * (ch + gap)
+                p.setBrush(QColor(r, g, b))
+                p.drawRoundedRect(int(x), int(y), max(1, int(cw)), max(1, int(ch)),
+                                  min(3.0, cw / 3), min(3.0, cw / 3))
+        p.end()
+
+
+def gradient_icon(tint, size=QSize(64, 20)):
+    a, b = tint
+    pm = QPixmap(size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    g = QLinearGradient(0, 0, size.width(), 0)
+    g.setColorAt(0.0, QColor(*a))
+    g.setColorAt(1.0, QColor(*b))
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setBrush(g)
+    p.setPen(Qt.NoPen)
+    p.drawRoundedRect(0, 0, size.width(), size.height(), 6, 6)
+    p.end()
+    return QIcon(pm)
+
+
+class Main(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.pal = palette()
+        self.cfg = load_cfg()
+        self.panel = None
+        self.effect_cls = core.EFFECTS.get(self.cfg["effect"], core.RainbowFlow)
+        self.effect = None
+        self.running = False
+        self.t0 = time.time()
+        self.last = self.t0
+        self.frames = 0
+        self.fps_shown = 0.0
+
+        self.setWindowTitle("T87 灯效")
+        self.resize(1120, 720)
+        self._build()
+        self._apply_style()
+        self._connect_device()
+        self._select_effect(self.cfg["effect"], save=False)
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.set_fps(int(self.cfg.get("fps", 30)))
+
+        self.fps_timer = QTimer(self)
+        self.fps_timer.timeout.connect(self._report_fps)
+        self.fps_timer.start(1000)
+
+        if self.panel:
+            self._toggle_run(True)
+
+    # ---------------------------------------------------------- UI
+
+    def _build(self):
+        root = QWidget()
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(14)
+
+        # 顶栏
+        head = QHBoxLayout()
+        title = QLabel("T87 灯效")
+        title.setObjectName("title")
+        head.addWidget(title)
+        sub = QLabel("狼途 T87 Ultra · 实时逐键控制")
+        sub.setObjectName("sub")
+        head.addSpacing(10)
+        head.addWidget(sub)
+        head.addStretch(1)
+        self.dev_label = QLabel("设备未连接")
+        self.dev_label.setObjectName("dev")
+        head.addWidget(self.dev_label)
+        outer.addLayout(head)
+
+        body = QHBoxLayout()
+        body.setSpacing(16)
+        outer.addLayout(body, 1)
+
+        # 左：灯效卡片
+        left = QVBoxLayout()
+        left.setSpacing(8)
+        lbl = QLabel("灯效")
+        lbl.setObjectName("section")
+        left.addWidget(lbl)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        holder = QWidget()
+        self.grid = QGridLayout(holder)
+        self.grid.setContentsMargins(0, 0, 6, 0)
+        self.grid.setHorizontalSpacing(8)
+        self.grid.setVerticalSpacing(8)
+        self.buttons = {}
+        for i, cls in enumerate(core.ORDERED):
+            b = QPushButton(cls.label)
+            b.setCheckable(True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.setIcon(gradient_icon(cls.tint))
+            b.setIconSize(QSize(56, 18))
+            b.setMinimumHeight(46)
+            b.clicked.connect(lambda _=False, n=cls.name: self._select_effect(n))
+            self.buttons[cls.name] = b
+            self.grid.addWidget(b, i // 2, i % 2)
+        self.grid.setRowStretch(self.grid.rowCount(), 1)
+        scroll.setWidget(holder)
+        left.addWidget(scroll, 1)
+        body.addLayout(left, 3)
+
+        # 右：参数
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        card = QFrame()
+        card.setObjectName("card")
+        cv = QVBoxLayout(card)
+        cv.setContentsMargins(16, 14, 16, 16)
+        cv.setSpacing(12)
+
+        self.color_btn = QPushButton("颜色")
+        self.color_btn.setObjectName("swatch")
+        self.color_btn.setCursor(Qt.PointingHandCursor)
+        self.color_btn.clicked.connect(self._pick_color)
+        cv.addWidget(self._row("颜色", self.color_btn))
+
+        self.bright = self._slider(cv, "亮度", 0, 100, self.cfg["brightness"],
+                                   lambda v: f"{v}%", self._on_bright)
+        self.speed = self._slider(cv, "速度", 1, 40, int(self.cfg["speed"] * 10),
+                                  lambda v: f"{v/10:.1f}×", self._on_speed)
+        self.fps = self._slider(cv, "帧率", 15, 40, int(self.cfg.get("fps", 30)),
+                                lambda v: f"{v} fps", self._on_fps)
+        right.addWidget(card)
+
+        # 播放控制
+        ctl = QHBoxLayout()
+        ctl.setSpacing(10)
+        self.run_btn = QPushButton("开始")
+        self.run_btn.setObjectName("primary")
+        self.run_btn.setMinimumHeight(44)
+        self.run_btn.setCursor(Qt.PointingHandCursor)
+        self.run_btn.clicked.connect(lambda: self._toggle_run(not self.running))
+        ctl.addWidget(self.run_btn, 2)
+
+        self.off_btn = QPushButton("关灯")
+        self.off_btn.setMinimumHeight(44)
+        self.off_btn.setCursor(Qt.PointingHandCursor)
+        self.off_btn.clicked.connect(self._all_off)
+        ctl.addWidget(self.off_btn, 1)
+        right.addLayout(ctl)
+
+        # 预览
+        pv = QFrame()
+        pv.setObjectName("card")
+        pvv = QVBoxLayout(pv)
+        pvv.setContentsMargins(16, 12, 16, 14)
+        pvv.setSpacing(8)
+        pl = QLabel("灯位预览")
+        pl.setObjectName("section")
+        pvv.addWidget(pl)
+        self.strip = LedStrip()
+        pvv.addWidget(self.strip)
+        right.addWidget(pv)
+        right.addStretch(1)
+
+        body.addLayout(right, 2)
+
+        foot = QHBoxLayout()
+        self.status = QLabel("就绪")
+        self.status.setObjectName("sub")
+        foot.addWidget(self.status)
+        foot.addStretch(1)
+        hint = QLabel("空格 开始/停止 · Ctrl+Q 退出")
+        hint.setObjectName("sub")
+        foot.addWidget(hint)
+        outer.addLayout(foot)
+
+    def _row(self, label, widget):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        l = QLabel(label)
+        l.setMinimumWidth(44)
+        h.addWidget(l)
+        h.addStretch(1)
+        h.addWidget(widget)
+        return w
+
+    def _slider(self, layout, label, lo, hi, val, fmt, cb):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        top = QHBoxLayout()
+        l = QLabel(label)
+        top.addWidget(l)
+        top.addStretch(1)
+        val_lbl = QLabel(fmt(val))
+        val_lbl.setObjectName("value")
+        top.addWidget(val_lbl)
+        v.addLayout(top)
+        s = QSlider(Qt.Horizontal)
+        s.setRange(lo, hi)
+        s.setValue(val)
+        s.valueChanged.connect(lambda x: (val_lbl.setText(fmt(x)), cb(x)))
+        v.addWidget(s)
+        layout.addWidget(w)
+        return s
+
+    def _apply_style(self):
+        p = self.pal
+        self.setStyleSheet(f"""
+        QWidget {{
+            background: {p['surface']};
+            color: {p['on_surface']};
+            font-size: 14px;
+        }}
+        QLabel#title {{ font-size: 22px; font-weight: 700; }}
+        QLabel#sub {{ color: {p['on_surface_variant']}; font-size: 12px; }}
+        QLabel#dev {{ color: {p['on_surface_variant']}; font-size: 12px;
+                      padding: 4px 10px; border-radius: 9px;
+                      background: {p['surface_container']}; }}
+        QLabel#section {{ color: {p['on_surface_variant']}; font-size: 12px;
+                          font-weight: 600; }}
+        QLabel#value {{ color: {p['primary']}; font-size: 12px; font-weight: 600; }}
+        QFrame#card {{ background: {p['surface_container_low']};
+                       border: 1px solid {p['surface_container_high']};
+                       border-radius: 14px; }}
+        QPushButton {{
+            background: {p['surface_container']};
+            border: 1px solid transparent;
+            border-radius: 11px;
+            padding: 8px 12px;
+            text-align: left;
+            color: {p['on_surface']};
+        }}
+        QPushButton:hover {{ background: {p['surface_container_high']}; }}
+        QPushButton:checked {{
+            background: {p['primary_container']};
+            border: 1px solid {p['primary']};
+            color: {p['on_primary_container']};
+        }}
+        QPushButton#primary {{
+            background: {p['primary']}; color: {p['on_primary']};
+            font-weight: 700; text-align: center; border-radius: 12px;
+        }}
+        QPushButton#primary:hover {{ background: {p['primary_fixed']}; }}
+        QPushButton#swatch {{
+            min-width: 96px; text-align: center; font-family: monospace;
+        }}
+        QSlider::groove:horizontal {{
+            height: 6px; border-radius: 3px;
+            background: {p['surface_container_high']};
+        }}
+        QSlider::sub-page:horizontal {{
+            height: 6px; border-radius: 3px; background: {p['primary']};
+        }}
+        QSlider::handle:horizontal {{
+            width: 16px; height: 16px; margin: -6px 0; border-radius: 8px;
+            background: {p['on_surface']};
+        }}
+        QScrollArea {{ background: transparent; }}
+        QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; }}
+        QScrollBar::handle:vertical {{
+            background: {p['surface_container_high']}; border-radius: 4px; min-height: 30px;
+        }}
+        QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+        """)
+
+    # ---------------------------------------------------------- 设备
+
+    def _connect_device(self):
+        try:
+            self.panel = core.Panel(fps=int(self.cfg.get("fps", 30)))
+            name = self.panel.path.rsplit("/", 1)[-1]
+            self.dev_label.setText(f"已连接 · {name}")
+            self.status.setText("键盘已就绪")
+        except Exception as e:
+            self.panel = None
+            self.dev_label.setText("设备未连接")
+            self.status.setText(str(e))
+
+    def _select_effect(self, name, save=True):
+        cls = core.EFFECTS.get(name)
+        if not cls:
+            return
+        self.effect_cls = cls
+        self.cfg["effect"] = name
+        color = core.hex2rgb(self.cfg["color"])
+        self.effect = cls(color=color,
+                          speed=self.cfg["speed"],
+                          brightness=self.cfg["brightness"])
+        self.effect.reset()
+        self.t0 = time.time()
+        for n, b in self.buttons.items():
+            b.setChecked(n == name)
+        self.color_btn.setEnabled(cls.needs_color)
+        self._refresh_swatch()
+        if save:
+            save_cfg(self.cfg)
+
+    def _refresh_swatch(self):
+        c = core.hex2rgb(self.cfg["color"])
+        self.color_btn.setText(self.cfg["color"].upper())
+        self.color_btn.setStyleSheet(
+            f"background: rgb({c[0]},{c[1]},{c[2]});"
+            f"color: {'#111' if sum(c) > 380 else '#fff'};"
+            f"border-radius: 11px; font-weight: 700;")
+
+    def _pick_color(self):
+        c = QColorDialog.getColor(QColor(*core.hex2rgb(self.cfg["color"])), self,
+                                  "选择颜色",
+                                  QColorDialog.DontUseNativeDialog)
+        if c.isValid():
+            self.cfg["color"] = "%02x%02x%02x" % (c.red(), c.green(), c.blue())
+            self._select_effect(self.cfg["effect"])
+
+    # ---------------------------------------------------------- 运行
+
+    def set_fps(self, fps):
+        self.cfg["fps"] = int(fps)
+        self.timer.setInterval(max(16, int(1000 / max(1, int(fps)))))
+
+    def _toggle_run(self, on):
+        if not self.panel:
+            self._connect_device()
+            if not self.panel:
+                return
+        self.running = on
+        self.run_btn.setText("停止" if on else "开始")
+        if on:
+            self.effect.reset()
+            self.t0 = self.last = time.time()
+            self.timer.start()
+            self.status.setText("正在推流")
+        else:
+            self.timer.stop()
+            self.status.setText("已停止 · 键盘约 10 秒后回到板载灯效")
+
+    def _all_off(self):
+        if self.panel:
+            self.panel.show([(0, 0, 0)] * core.LEDS)
+            self.strip.set_colors([(0, 0, 0)] * core.LEDS)
+
+    def _tick(self):
+        now = time.time()
+        dt = now - self.last
+        self.last = now
+        if not (self.panel and self.running):
+            return
+        colors = self.effect.frame(now - self.t0, dt)
+        try:
+            self.panel.show(colors)
+        except OSError as e:
+            self.status.setText(f"写入失败：{e}")
+            self._toggle_run(False)
+            return
+        self.strip.set_colors(colors)
+        self.frames += 1
+
+    def _report_fps(self):
+        self.fps_shown = self.frames
+        self.frames = 0
+        if self.running:
+            self.status.setText(f"正在推流 · {self.fps_shown} 帧/秒 · {self.effect.label}")
+
+    def _on_bright(self, v):
+        self.cfg["brightness"] = v
+        if self.effect:
+            self.effect.brightness = v
+        save_cfg(self.cfg)
+
+    def _on_speed(self, v):
+        self.cfg["speed"] = v / 10.0
+        if self.effect:
+            self.effect.speed = max(0.05, v / 10.0)
+        save_cfg(self.cfg)
+
+    def _on_fps(self, v):
+        self.set_fps(v)
+        save_cfg(self.cfg)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Space:
+            self._toggle_run(not self.running)
+        elif e.key() == Qt.Key_Q and e.modifiers() & Qt.ControlModifier:
+            self.close()
+        else:
+            super().keyPressEvent(e)
+
+    def closeEvent(self, e):
+        self.timer.stop()
+        save_cfg(self.cfg)
+        if self.panel:
+            self.panel.close()
+        super().closeEvent(e)
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName("T87 灯效")
+    app.setDesktopFileName("t87light")
+    w = Main()
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

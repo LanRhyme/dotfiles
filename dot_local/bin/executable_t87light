@@ -1,265 +1,72 @@
 #!/usr/bin/env python3
-"""t87light — 狼途 T87 Ultra（0C45:80A1）键盘灯效控制
+"""t87light — 狼途 T87 Ultra 键盘灯效（命令行版）
 
-纯标准库，直接用 hidraw 写报文，不需要 Wine、不需要厂商驱动
-协议由 Lumo 1.2.6 的实机报文逆向得到（2026-11-30）：
-
-  帧报文 65 字节
-    00 AA 32 38 <偏移low> <偏移high> <00> <末包?01:00> <00> <14 × [索引, 色1, 色2, 色3]>
-    偏移 = 起始索引 × 4，每包 14 个灯，112 个灯分 8 包
-  初始化
-    先写 65 个 0x00，再写 00 AA 10 38（设备信息查询），然后持续推帧
-  退出
-    停止推帧即可，键盘约 10 秒后自己回到板载灯效
+图形界面用 t87light-gui。内核与灯效算法见 t87light_core.py。
 
 用法：
-  t87light test                        红/绿/蓝轮播 3 秒（确认字节序用）
-  t87light solid ff0000                全键盘纯色
-  t87light rainbow                     彩虹横扫
-  t87light wave                        流动波浪（彩虹 + 时间相位）
-  t87light breathe 33ccff              呼吸
-  t87light cycle                       色相循环
-  t87light off                         全灭
-  t87light probe                       逐个点亮 LED 索引（校准灯位用）
+  t87light                      默认彩虹流光，Ctrl-C 停
+  t87light list                 列出全部灯效
+  t87light solid ff0000         纯色
+  t87light breathe 33ccff       呼吸
+  t87light comet                彗星
+  t87light fire                 烈焰
+  t87light aurora               极光
+  t87light off                  全灭
 
-通用参数：
-  -b/--brightness 0-100   亮度百分比（默认 100）
-  -s/--speed              速度倍率（默认 1.0）
-  -f/--fps                帧率（默认 30）
-  -d/--duration 秒        运行时长，缺省一直跑（Ctrl-C 停）
-  --order rgb|bgr|grb|brg|gbr|rbg   颜色字节序（默认 rgb）
+参数：
+  -b/--brightness 0-100   亮度
+  -s/--speed 倍率          速度
+  -f/--fps N              帧率（默认 30）
+  -d/--seconds N          时长，缺省一直跑
 """
 
 import argparse
-import colorsys
-import math
-import os
-import select
-import sys
 import time
 
-VID, PID = 0x0C45, 0x80A1
-LEDS = 112
-PER_PKT = 14
-PKT_SIZE = 65
-
-HIDIOCGRDESCSIZE = 0x80044801
-HIDIOCGRDESC = 0x90044802
-
-
-def find_device():
-    """在 /sys/class/hidraw 里找这把键盘的厂商接口（报告描述符含 06 68 FF）"""
-    import fcntl
-    import struct
-
-    base = "/sys/class/hidraw"
-    cands = []
-    try:
-        nodes = sorted(os.listdir(base))
-    except OSError:
-        nodes = []
-    for node in nodes:
-        dev = f"{base}/{node}/device"
-        try:
-            uevent = open(f"{dev}/uevent").read()
-        except OSError:
-            continue
-        hid_id = ""
-        for line in uevent.splitlines():
-            if line.startswith("HID_ID="):
-                hid_id = line.split("=", 1)[1].strip()
-        parts = hid_id.split(":")
-        if len(parts) != 3:
-            continue
-        try:
-            v, p = int(parts[1], 16), int(parts[2], 16)
-        except ValueError:
-            continue
-        if v == VID and p == PID:
-            cands.append(f"/dev/{node}")
-
-    for path in cands:
-        try:
-            fd = os.open(path, os.O_RDWR)
-        except OSError:
-            continue
-        try:
-            size = struct.unpack("i", fcntl.ioctl(fd, HIDIOCGRDESCSIZE, bytes(4)))[0]
-            buf = bytearray(4 + size)
-            buf[0:4] = struct.pack("I", size)
-            fcntl.ioctl(fd, HIDIOCGRDESC, buf)
-            desc = bytes(buf[4:4 + size])
-        except OSError:
-            desc = b""
-        finally:
-            os.close(fd)
-        # 厂商页 0xFF68 + 输出 64 字节 × 64 个
-        if b"\x06\x68\xff" in desc or b"\x06\xff\x68" in desc:
-            return path
-    return cands[0] if cands else None
-
-
-def order_map(order):
-    order = order.lower()
-    if len(order) != 3 or sorted(order) != ["b", "g", "r"]:
-        raise SystemExit("--order 必须是 rgb/bgr/grb/brg/gbr/rbg")
-    return {"r": 0, "g": 1, "b": 2, "".join(order)[0]: 0}  # 占位
-
-
-def pack_color(r, g, b, order="rgb"):
-    ch = {"r": r, "g": g, "b": b}
-    return bytes(max(0, min(255, int(ch[c]))) for c in order.lower())
-
-
-def build_frame(colors, order="rgb"):
-    """colors: 长度 LEDS 的 [(r,g,b)]；返回 8 个 65 字节报文"""
-    out = []
-    for start in range(0, LEDS, PER_PKT):
-        pkt = bytearray(PKT_SIZE)
-        pkt[0] = 0x00
-        pkt[1] = 0xAA
-        pkt[2] = 0x32
-        pkt[3] = 0x38
-        off = start * 4
-        pkt[4] = off & 0xFF
-        pkt[5] = (off >> 8) & 0xFF
-        pkt[6] = 0x00
-        pkt[7] = 0x01 if start + PER_PKT >= LEDS else 0x00
-        pkt[8] = 0x00
-        for i in range(PER_PKT):
-            idx = start + i
-            base = 9 + i * 4
-            pkt[base] = idx & 0xFF
-            r, g, b = colors[idx] if idx < len(colors) else (0, 0, 0)
-            pkt[base + 1:base + 4] = pack_color(r, g, b, order)
-        out.append(bytes(pkt))
-    return out
-
-
-class Panel:
-    def __init__(self, path, order="rgb", fps=30):
-        self.fd = os.open(path, os.O_RDWR)
-        self.order = order
-        self.delay = 1.0 / max(1, fps)
-        self.init()
-
-    def init(self):
-        self.write(bytes(PKT_SIZE))                 # 65 个 0 唤醒
-        info = bytearray(PKT_SIZE)
-        info[0], info[1], info[2], info[3] = 0x00, 0xAA, 0x10, 0x38
-        info[7] = 0x01
-        self.write(bytes(info))
-        time.sleep(0.05)
-
-    def write(self, pkt):
-        try:
-            os.write(self.fd, pkt)
-        except OSError as e:
-            raise SystemExit(f"写入 {pkt[:4].hex()} 失败: {e}")
-
-    def show(self, colors):
-        for pkt in build_frame(colors, self.order):
-            self.write(pkt)
-
-    def close(self):
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
-
-
-def scale(rgb, brightness):
-    k = max(0.0, min(100.0, brightness)) / 100.0
-    return (int(rgb[0] * k), int(rgb[1] * k), int(rgb[2] * k))
-
-
-def hsv(h, s=1.0, v=1.0):
-    r, g, b = colorsys.hsv_to_rgb(h % 1.0, s, v)
-    return (int(r * 255), int(g * 255), int(b * 255))
-
-
-def hex2rgb(s):
-    s = s.lstrip("#")
-    if len(s) != 6:
-        raise SystemExit("颜色要写成 ff0000 这种 6 位十六进制")
-    return tuple(int(s[i:i + 2], 16) for i in (0, 2, 4))
-
-
-def run_effect(panel, args):
-    n = LEDS
-    t0 = time.time()
-    fps = args.fps
-    spd = args.speed
-    br = args.brightness
-
-    while True:
-        t = time.time() - t0
-        if args.duration and t >= args.duration:
-            break
-        colors = [(0, 0, 0)] * n
-
-        if args.effect == "solid":
-            base = hex2rgb(args.color)
-            colors = [scale(base, br)] * n
-        elif args.effect == "off":
-            colors = [(0, 0, 0)] * n
-        elif args.effect == "rainbow":
-            for i in range(n):
-                colors[i] = scale(hsv(i / n), br)
-        elif args.effect == "wave":
-            for i in range(n):
-                colors[i] = scale(hsv(i / n - t * spd * 0.25), br)
-        elif args.effect == "breathe":
-            base = hex2rgb(args.color)
-            k = 0.5 + 0.5 * math.sin(t * spd * math.pi)
-            colors = [scale(base, br * k)] * n
-        elif args.effect == "cycle":
-            base = hsv(t * spd * 0.15)
-            colors = [scale(base, br)] * n
-        elif args.effect == "test":
-            seq = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
-            colors = [scale(seq[int(t) % 3], br)] * n
-        elif args.effect == "probe":
-            step = int(t) % n
-            colors = [(0, 0, 0)] * n
-            colors[step] = scale((255, 255, 255), br)
-            if int(t) != getattr(args, "_last", -1):
-                print(f"LED {step:3d} (0x{step:02X})", flush=True)
-                args._last = int(t)
-
-        panel.show(colors)
-        time.sleep(panel.delay)
-    panel.show([(0, 0, 0)] * n)
+import t87light_core as core
 
 
 def main():
     ap = argparse.ArgumentParser(add_help=False)
-    ap.add_argument("effect", nargs="?", default="rainbow")
-    ap.add_argument("color", nargs="?", default="ff5722")
+    ap.add_argument("effect", nargs="?", default="rainbow_flow")
+    ap.add_argument("color", nargs="?", default="ff7043")
     ap.add_argument("-b", "--brightness", type=float, default=100.0)
     ap.add_argument("-s", "--speed", type=float, default=1.0)
     ap.add_argument("-f", "--fps", type=int, default=30)
-    ap.add_argument("-d", "--duration", type=float, default=0.0)
-    ap.add_argument("--order", default="rgb",
-                    choices=["rgb", "bgr", "grb", "brg", "gbr", "rbg"])
+    ap.add_argument("-d", "--seconds", type=float, default=0.0)
     ap.add_argument("-h", "--help", action="help")
     args = ap.parse_args()
 
-    if args.effect in ("-h", "help"):
-        print(__doc__)
+    if args.effect == "list":
+        for cls in core.ORDERED:
+            if cls.name == "off":
+                continue
+            print(f"{cls.name:14s} {cls.label}")
         return 0
 
-    path = find_device()
-    if not path:
-        sys.exit("没找到键盘 (0C45:80A1)，检查是否插线、线是不是只供电的口")
+    cls = core.EFFECTS.get(args.effect)
+    if not cls:
+        raise SystemExit(f"没有这个灯效：{args.effect}（`t87light list` 看全部）")
+
     try:
-        panel = Panel(path, args.order, args.fps)
-    except PermissionError:
-        sys.exit(f"{path} 没权限写。需要 udev 规则（hidraw 0666）")
-    print(f"设备 {path} · 灯效 {args.effect} · {args.fps}fps · 字节序 {args.order}",
-          flush=True)
+        color = core.hex2rgb(args.color)
+    except ValueError as e:
+        raise SystemExit(str(e))
+
+    panel = core.Panel(fps=args.fps)
+    effect = cls(color=color, speed=args.speed, brightness=args.brightness)
+    effect.reset()
+    print(f"{panel.path} · {cls.label} · {args.fps}fps", flush=True)
+
+    t0 = last = time.time()
     try:
-        run_effect(panel, args)
+        while True:
+            now = time.time()
+            if args.seconds and now - t0 >= args.seconds:
+                break
+            panel.show(effect.frame(now - t0, now - last))
+            last = now
+            time.sleep(panel.delay)
     except KeyboardInterrupt:
         pass
     finally:
@@ -269,4 +76,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
