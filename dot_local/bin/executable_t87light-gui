@@ -170,7 +170,7 @@ class KeyboardView(QWidget):
             r, g, b = (max(0, min(255, int(v))) for v in self.colors[self.hover])
             txt = f"灯位 {self.hover}（0x{self.hover:02X}）  #{r:02X}{g:02X}{b:02X}"
         else:
-            txt = f"键位 {len(core.KEY_INDEX)} 颗 · 灯带 {len(core.BAR_LEDS)} 颗（顶部）· 共 {core.LEDS} 位"
+            txt = f"{len(core.KEY_INDEX)} 键 · 共 {core.LEDS} 个灯位（顶部灯箱为被动导光，无独立灯珠）"
         p.drawText(QRectF(x0, y0 + grid_h + 4, grid_w, CAPTION),
                    Qt.AlignHCenter | Qt.AlignVCenter, txt)
 

@@ -228,12 +228,7 @@ class RainNight(Effect):
             w3 = math.sin((x + y) * 0.11 + tt * 0.14)
             flow = 0.55 * w1 + 0.30 * w2 + 0.15 * w3
 
-            if i in BAR_SET:
-                # ---------- 顶部灯带：水面上方的一层反光
-                bh = base_h + flow * 0.03
-                bs = clamp(base_s * 0.85, 0.0, 0.95)
-                bv = (0.255 + 0.05 * flow + 0.15 * self._white) * wat_k
-            elif i in NAV_SET:
+            if i in NAV_SET:
                 # ---------- 导航区：延迟的远处反光
                 bh = base_h + 0.015 + flow * 0.03
                 bs = clamp(base_s * 0.80, 0.0, 0.95)
