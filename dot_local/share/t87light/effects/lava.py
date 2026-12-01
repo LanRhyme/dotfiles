@@ -24,6 +24,8 @@ class Lava(Effect):
         {"key": "crack", "label": "裂缝", "lo": 20, "hi": 200, "default": 100},
         {"key": "heat", "label": "热度", "lo": 30, "hi": 200, "default": 100},
     ]
+    key_flash = (255, 176, 96)
+    key_boost = 0.72
 
     def reset(self):
         self._t = 0.0

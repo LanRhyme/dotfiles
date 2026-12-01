@@ -1102,6 +1102,15 @@ class KeyReader:
         self._stop = True
 
 
+def key_flash_for(effect, cfg):
+    """按键闪光颜色：auto 时用灯效自带的 key_flash，否则用配置色"""
+    c = cfg.get("key_color", "auto")
+    if not c or c == "auto":
+        return tuple(getattr(effect, "key_flash", (255, 255, 255))), \
+               float(getattr(effect, "key_boost", 0.85))
+    return hex2rgb(c), 0.85
+
+
 def apply_key_overlay(colors, reader, rgb=(255, 255, 255), fade=0.45, boost=0.85):
     """把按下的键叠加到当前帧上（就地修改）"""
     if not reader:
