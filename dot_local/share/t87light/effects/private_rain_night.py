@@ -12,7 +12,10 @@
 import math
 import random
 
-from t87light_core import Effect, LEDS, clamp
+from t87light_core import Effect, LEDS, clamp, LED_POS, BAR_SET
+
+NAV_SET = frozenset(i for i, (px, _py) in LED_POS.items() if px > 15.4 and i not in BAR_SET)
+KEY_SET = frozenset(i for i in range(LEDS) if i not in BAR_SET)
 
 GRID_W = 16          # 每行 16 颗
 MAIN_END = 87        # 0..86 主键区
@@ -187,7 +190,7 @@ class RainNight(Effect):
         self._next_nav_drop -= dt * speed
         if nav_k > 0.05 and self._next_nav_drop <= 0.0 and len(self._nav_drops) < 2:
             self._nav_drops.append([
-                random.uniform(0.0, LEDS - NAV_START - 1),
+                random.uniform(0.2, 2.8),
                 0.0,
                 random.uniform(1.4, 2.3),
                 random.uniform(2.8, 4.2),
@@ -217,7 +220,7 @@ class RainNight(Effect):
         decay = math.exp(-dt * 4.5)
 
         for i in range(LEDS):
-            x, y = i % GRID_W, i // GRID_W
+            x, y = LED_POS[i]
 
             # ---------- 底色：被水淹没的整面慢流
             w1 = math.sin(x * 0.42 + y * 0.31 - tt * 0.55)
@@ -225,18 +228,23 @@ class RainNight(Effect):
             w3 = math.sin((x + y) * 0.11 + tt * 0.14)
             flow = 0.55 * w1 + 0.30 * w2 + 0.15 * w3
 
-            if i < MAIN_END:
-                bh = base_h + flow * 0.045
-                bs = clamp(base_s * (0.92 - 0.06 * flow), 0.0, 0.98)
-                bv = (0.315 + 0.06 * flow + 0.17 * self._white) * wat_k
-            else:
+            if i in BAR_SET:
+                # ---------- 顶部灯带：水面上方的一层反光
+                bh = base_h + flow * 0.03
+                bs = clamp(base_s * 0.85, 0.0, 0.95)
+                bv = (0.255 + 0.05 * flow + 0.15 * self._white) * wat_k
+            elif i in NAV_SET:
                 # ---------- 导航区：延迟的远处反光
                 bh = base_h + 0.015 + flow * 0.03
                 bs = clamp(base_s * 0.80, 0.0, 0.95)
                 bv = (0.205 + 0.055 * (flow * 0.5 + 0.5) + 0.16 * self._white) * wat_k * nav_k
+            else:
+                bh = base_h + flow * 0.045
+                bs = clamp(base_s * (0.92 - 0.06 * flow), 0.0, 0.98)
+                bv = (0.315 + 0.06 * flow + 0.17 * self._white) * wat_k
             r, g, b = hsv(bh, bs, bv)
-            if i >= NAV_START:
-                bx = i - NAV_START
+            if i in NAV_SET:
+                bx = x - 15.45
                 for ncx, nage, nlife, nspd, nstr, nwidth, nhue in self._nav_drops:
                     nradius = nage * nspd
                     ndist = abs(bx - ncx)
@@ -263,8 +271,8 @@ class RainNight(Effect):
                     b += nc[2]
                     ripple_glow += ne * 0.5
 
-            # ---------- 涟漪叠加（只发生在主键区）
-            if i < MAIN_END:
+            # ---------- 涟漪叠加（只发生在按键上）
+            if i in KEY_SET and i not in NAV_SET:
                 for cx, cy, age, life, spd, strength, width, hue_off in self._ripples:
                     radius = age * spd
                     dx = x - cx
@@ -322,8 +330,8 @@ class RainNight(Effect):
                 delayed = val
                 break
         if delayed > 0.02:
-            for i in range(NAV_START, LEDS):
-                x = i - NAV_START
+            for i in NAV_SET:
+                x = LED_POS[i][0] - 15.45
                 shade = 0.72 + 0.28 * math.sin(x * 0.7 + tt * 0.8)
                 amp = clamp(delayed * 0.42 * shade, 0.0, 0.46)
                 c = hsv(base_h + 0.015, clamp(base_s * 0.8, 0.0, 0.9), amp)

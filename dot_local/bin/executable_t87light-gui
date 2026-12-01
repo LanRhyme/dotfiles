@@ -72,77 +72,13 @@ def save_cfg(cfg):
         pass
 
 
-# 标准 ANSI TKL：主键区 73 键 + 右侧导航键 + 顶部灯带
-_ROW0 = [("Esc", 1), (None, 1), ("F1", 1), ("F2", 1), ("F3", 1), ("F4", 1), (None, .5),
-         ("F5", 1), ("F6", 1), ("F7", 1), ("F8", 1), (None, .5),
-         ("F9", 1), ("F10", 1), ("F11", 1), ("F12", 1)]
-_ROW1 = [("`", 1), ("1", 1), ("2", 1), ("3", 1), ("4", 1), ("5", 1), ("6", 1),
-         ("7", 1), ("8", 1), ("9", 1), ("0", 1), ("-", 1), ("=", 1), ("Bksp", 2)]
-_ROW2 = [("Tab", 1.5), ("Q", 1), ("W", 1), ("E", 1), ("R", 1), ("T", 1), ("Y", 1),
-         ("U", 1), ("I", 1), ("O", 1), ("P", 1), ("[", 1), ("]", 1), ("\\", 1.5)]
-_ROW3 = [("Caps", 1.75), ("A", 1), ("S", 1), ("D", 1), ("F", 1), ("G", 1), ("H", 1),
-         ("J", 1), ("K", 1), ("L", 1), (";", 1), ("'", 1), ("Enter", 2.25)]
-_ROW4 = [("Shift", 2.25), ("Z", 1), ("X", 1), ("C", 1), ("V", 1), ("B", 1), ("N", 1),
-         ("M", 1), (",", 1), (".", 1), ("/", 1), ("Shift", 2.75)]
-_ROW5 = [("Ctrl", 1.25), ("Win", 1.25), ("Alt", 1.25), ("Space", 6.25),
-         ("Alt", 1.25), ("Fn", 1.25), ("Ctrl", 1.25)]
-
-ROWS = [_ROW0, _ROW1, _ROW2, _ROW3, _ROW4, _ROW5]
-ROW_UNIT = 15.0            # 主键区每行 15u
-NAV_X = 15.45              # 导航区起始 x（u）
-EX_X = NAV_X + 3.0         # 整体右边界
-Y_OFF = 0.75               # 顶部灯带占的高度偏移
+# 布局来自 core.LAYOUT（官方配置解析出来的 86 键 + 26 颗灯带）
+Y_OFF = 0.75
+LAYOUT = [(idx, label, x, y + Y_OFF, w, h) for idx, label, x, y, w, h in core.LAYOUT]
+TOTAL_W = core.LAYOUT_W
+TOTAL_H = 6.85
 CAPTION = 18.0
 TOPBAND = 16.0
-
-# 导航区索引：87~99 / 100~111 是按实测照片推的近似值（红=前段，蓝=后段）
-NAV_KEYS = [
-    ("Print", 87, 0, 0), ("Scroll", 100, 1, 0), ("Pause", 101, 2, 0),
-    ("Ins", 102, 0, 1), ("Home", 103, 1, 1), ("PgUp", 104, 2, 1),
-    ("Del", 105, 0, 2), ("End", 106, 1, 2), ("PgDn", 107, 2, 2),
-    ("\u2191", 88, 1, 3.55), ("\u2190", 89, 0, 4.5),
-    ("\u2193", 90, 1, 4.5), ("\u2192", 91, 2, 4.5),
-]
-
-BAR_IDS = [92, 93, 94, 95, 96, 97, 98, 99, 108, 109, 110, 111]
-
-
-def build_layout():
-    """返回 [(index, label, x_u, y_u, w_u, h_u)]，y 已含顶部灯带偏移"""
-    els = []
-    for r, row in enumerate(ROWS):
-        base = r * GRID_W
-        x = 0.0
-        k = 0
-        for item in row:
-            if item is None:
-                continue
-            label, w = item
-            if label is None:
-                x += w
-                continue
-            idx = base + k
-            if idx < MAIN_END:
-                els.append((idx, label, x, r + Y_OFF, w, 1.0))
-            x += w
-            k += 1
-    for label, idx, cx, cy in NAV_KEYS:
-        h = 0.85 if cy > 3 else 1.0
-        els.append((idx, label, NAV_X + cx, cy + Y_OFF, 1.0, h))
-    n = len(BAR_IDS)
-    bw = 3.0 / n
-    for i, idx in enumerate(BAR_IDS):
-        els.append((idx, "", NAV_X + i * bw, 0.18, bw, 0.30))
-    return els
-
-
-LAYOUT = build_layout()
-TOTAL_W = EX_X
-TOTAL_H = 5.8 + Y_OFF
-
-
-def nav_hint():
-    return "导航区 87~111（右侧键 + 顶部灯带，近似映射）"
 
 
 class KeyboardView(QWidget):
@@ -234,8 +170,8 @@ class KeyboardView(QWidget):
             r, g, b = (max(0, min(255, int(v))) for v in self.colors[self.hover])
             txt = f"灯位 {self.hover}（0x{self.hover:02X}）  #{r:02X}{g:02X}{b:02X}"
         else:
-            txt = f"主键区 0~{MAIN_END - 1}（TKL 73 键） · {nav_hint()}"
-        p.drawText(QRectF(x0, y0 + grid_h + 2, grid_w, CAPTION),
+            txt = f"键位 {len(core.KEY_INDEX)} 颗 · 灯带 {len(core.BAR_LEDS)} 颗（顶部）· 共 {core.LEDS} 位"
+        p.drawText(QRectF(x0, y0 + grid_h + 4, grid_w, CAPTION),
                    Qt.AlignHCenter | Qt.AlignVCenter, txt)
 
         # 状态角标
