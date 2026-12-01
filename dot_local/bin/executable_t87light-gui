@@ -259,7 +259,7 @@ class Main(QMainWindow):
         self._apply_style()
         self._connect_device()
         self._select_effect(self.cfg["effect"], save=False)
-        self.kb_reader = core.KeyReader()
+        self.kb_reader = core.KeyReader(on_press=self._on_key_press)
         self._hold_lock()
 
         self.timer = QTimer(self)
@@ -659,6 +659,11 @@ class Main(QMainWindow):
         if not (self.panel and self.running):
             return
         colors = self.effect.frame(now - self.t0, dt)
+        if getattr(self, "kb_reader", None) is not None and self.cfg.get("key_react", True):
+            colors = core.apply_key_overlay(
+                colors, self.kb_reader,
+                rgb=core.hex2rgb(self.cfg.get("key_color", "ffffff")),
+                fade=max(0.05, float(self.cfg.get("key_fade", 450)) / 1000.0))
         try:
             self.panel.show(colors)
         except OSError as e:
@@ -673,6 +678,11 @@ class Main(QMainWindow):
         if self.running:
             self.status.setText(f"正在推流 · {shown} 帧/秒 · {self.effect.label}")
             self.kb.set_meta(fps=shown)
+
+    def _on_key_press(self, led):
+        sp = getattr(self.effect, "spawn_at", None)
+        if sp and self.cfg.get("key_react", True):
+            sp(led)
 
     def _on_key_react(self, on):
         self.cfg["key_react"] = bool(on)
