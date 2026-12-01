@@ -69,6 +69,7 @@ class RainNight(Effect):
         {"key": "water", "label": "水亮度", "lo": 10, "hi": 150, "default": 100},
         {"key": "thunder", "label": "雷频", "lo": 0, "hi": 200, "default": 100},
         {"key": "nav", "label": "导航区", "lo": 0, "hi": 200, "default": 100},
+        {"key": "keyrip", "label": "按键水花", "lo": 0, "hi": 200, "default": 120},
     ]
 
     # ---------------------------------------------------------- 状态
@@ -169,13 +170,16 @@ class RainNight(Effect):
         pos = LED_POS.get(led)
         if not pos or led in SPARE_SET:
             return False
+        kk = (self.p.get("keyrip", 120) if hasattr(self, "p") else 120) / 100.0
+        if kk <= 0.02:
+            return False
         x, y = pos
         self._ripples.append([
             x, y,
             0.0,
-            random.uniform(1.3, 1.7),
-            random.uniform(3.0, 3.8) * (self.p["ripple"] / 100.0),
-            0.55 * strength,
+            random.uniform(1.4, 1.9),
+            random.uniform(3.2, 4.0) * (self.p["ripple"] / 100.0),
+            0.62 * strength * kk,
             random.uniform(0.9, 1.1),
             random.uniform(-0.03, 0.03),
         ])

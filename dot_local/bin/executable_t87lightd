@@ -134,8 +134,8 @@ class Engine:
             self._last_key_log = now
             log(f"按键 → 灯位 {led} ({core.KEY_INDEX.get(led, '?')})")
         sp = getattr(self.effect, "spawn_at", None)
-        if sp:
-            sp(led)
+        ok = bool(sp and sp(led))
+        log(f"   落涟漪 {ok} · 当前 {len(getattr(self.effect, '_ripples', []))} 颗")
 
     def sync_reader(self):
         want = bool(self.cfg.get("key_react", True))
