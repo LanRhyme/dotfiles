@@ -114,9 +114,6 @@ def check_file(path, verbose=False):
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     verbose = "-v" in sys.argv
-    if not args:
-        print(__doc__)
-        return 1
     if "-all" in sys.argv or "--all" in sys.argv:
         d = core.PLUGIN_DIR
         files = [os.path.join(d, f) for f in sorted(os.listdir(d))
@@ -125,6 +122,9 @@ def main():
             print(f"插件目录是空的: {d}")
             return 1
     else:
+        if not args:
+            print(__doc__)
+            return 1
         files = args
 
     ok = True
