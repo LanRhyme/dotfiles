@@ -12,8 +12,9 @@
 import math
 import random
 
-from t87light_core import Effect, LEDS, clamp, LED_POS, BAR_SET
+from t87light_core import Effect, LEDS, clamp, LED_POS, BAR_SET, SPARE_LEDS
 
+SPARE_SET = frozenset(SPARE_LEDS)
 NAV_SET = frozenset(i for i, (px, _py) in LED_POS.items() if px > 15.4 and i not in BAR_SET)
 KEY_SET = frozenset(i for i in range(LEDS) if i not in BAR_SET)
 
@@ -162,6 +163,25 @@ class RainNight(Effect):
         return env * self._thunder_amp
 
     # ---------------------------------------------------------- 主循环
+
+    def spawn_at(self, led, strength=1.0):
+        """按键反应：在该键的位置落一颗涟漪"""
+        pos = LED_POS.get(led)
+        if not pos or led in SPARE_SET:
+            return False
+        x, y = pos
+        self._ripples.append([
+            x, y,
+            0.0,
+            random.uniform(1.3, 1.7),
+            random.uniform(3.0, 3.8) * (self.p["ripple"] / 100.0),
+            0.55 * strength,
+            random.uniform(0.9, 1.1),
+            random.uniform(-0.03, 0.03),
+        ])
+        if len(self._ripples) > MAX_RIPPLES + 2:
+            self._ripples.pop(0)
+        return True
 
     def frame(self, t, dt):
         if not hasattr(self, "_t"):

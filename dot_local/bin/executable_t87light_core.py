@@ -983,59 +983,88 @@ BAR_SET = set()
 USAGE_TO_LED = {4: 49, 5: 69, 6: 67, 7: 51, 8: 35, 9: 52, 10: 53, 11: 54, 12: 40, 13: 55, 14: 56, 15: 57, 16: 71, 17: 70, 18: 41, 19: 42, 20: 33, 21: 36, 22: 50, 23: 37, 24: 39, 25: 68, 26: 34, 27: 66, 28: 38, 29: 65, 30: 17, 31: 18, 32: 19, 33: 20, 34: 21, 35: 22, 36: 23, 37: 24, 38: 25, 39: 26, 40: 76, 41: 0, 42: 92, 43: 32, 44: 83, 45: 27, 46: 28, 49: 60, 51: 58, 52: 59, 53: 16, 54: 72, 55: 73, 56: 74, 57: 48, 58: 1, 59: 2, 60: 3, 61: 4, 62: 5, 63: 6, 64: 7, 65: 8, 66: 9, 67: 10, 68: 11, 69: 12, 70: 99, 71: 100, 72: 102, 73: 103, 74: 104, 75: 105, 76: 106, 77: 107, 78: 108, 79: 91, 80: 88, 81: 89, 82: 90, 101: 86, 175: 85, 224: 80, 225: 64, 226: 82, 227: 81, 228: 87, 229: 75, 230: 84}
 
 # ---------------------------------------------------------------- 按键反应
-def find_keyboard_event():
-    """找键盘事件设备（evdev）"""
+def find_keyboard_events():
+    """找这把键盘所有可能上报按键的 evdev 设备（有的型号按键报在非 Keyboard 节点上）"""
     import glob
+    out = []
     for ev in sorted(glob.glob("/dev/input/event*")):
+        base = os.path.basename(ev)
         try:
-            name = open(f"/sys/class/input/{os.path.basename(ev)}/device/name").read().strip()
+            name = open(f"/sys/class/input/{base}/device/name").read().strip()
         except OSError:
             continue
         nu = name.upper()
-        if ("T87" in nu or "LANGTU" in nu) and "KEYBOARD" in nu:
-            return ev
-    return None
+        if "T87" not in nu and "LANGTU" not in nu:
+            continue
+        if "MOUSE" in nu or "CONSUMER" in nu or "SYSTEM" in nu:
+            continue
+        try:
+            caps = open(f"/sys/class/input/{base}/device/capabilities/key").read().split()
+            bits = sum(bin(int(h, 16)).count("1") for h in caps)
+        except OSError:
+            bits = 0
+        if bits >= 20:
+            out.append((ev, bits))
+    out.sort(key=lambda x: -x[1])
+    return [ev for ev, _ in out]
 
 
 class KeyReader:
-    """后台读取按键，把按下的键映射成灯位"""
+    """后台读取按键（可能多个节点），把按下的键映射成灯位"""
 
-    def __init__(self, node=None):
+    def __init__(self, nodes=None, on_press=None):
         import threading
-        self.node = node or find_keyboard_event()
+        self.nodes = nodes if nodes is not None else find_keyboard_events()
+        self.on_press = on_press
         self.pressed = {}
         self._stop = False
         self._thread = None
-        if self.node:
+        if self.nodes:
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
+
+    @property
+    def node(self):
+        return ",".join(self.nodes) if self.nodes else None
 
     def _run(self):
         import select
         import struct
-        try:
-            fd = os.open(self.node, os.O_RDONLY | os.O_NONBLOCK)
-        except OSError:
+        fds = []
+        for ev in self.nodes:
+            try:
+                fds.append(os.open(ev, os.O_RDONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+        if not fds:
             return
         try:
             while not self._stop:
-                r, _, _ = select.select([fd], [], [], 0.2)
-                if not r:
-                    continue
-                try:
-                    data = os.read(fd, 24 * 64)
-                except OSError:
-                    break
-                now = time.time()
-                for off in range(0, len(data) - 23, 24):
-                    _s, _us, etype, code, value = struct.unpack_from("llHHi", data, off)
-                    if etype != 1 or value == 0:
+                r, _, _ = select.select(fds, [], [], 0.2)
+                for fd in r:
+                    try:
+                        data = os.read(fd, 24 * 64)
+                    except OSError:
                         continue
-                    led = USAGE_TO_LED.get(code - 8)
-                    if led is not None:
-                        self.pressed[led] = now
+                    now = time.time()
+                    for off in range(0, len(data) - 23, 24):
+                        _s, _us, etype, code, value = struct.unpack_from("llHHi", data, off)
+                        if etype != 1 or value == 0:
+                            continue
+                        led = USAGE_TO_LED.get(code - 8)
+                        if led is not None:
+                            self.pressed[led] = now
+                            if self.on_press:
+                                try:
+                                    self.on_press(led)
+                                except Exception:
+                                    pass
         finally:
-            os.close(fd)
+            for fd in fds:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
 
     def close(self):
         self._stop = True
