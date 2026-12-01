@@ -34,6 +34,8 @@ GUI_BIN = Path.home() / ".local/bin/t87light-gui"
 DEFAULT_CFG = {
     "effect": "rain_night", "color": "99d6ff", "brightness": 100,
     "speed": 1.0, "fps": 30, "running": True, "params": {},
+    "key_react": True, "key_color": "ffffff", "key_fade": 450,
+    "rotate_sec": 0,
 }
 
 
@@ -101,8 +103,11 @@ class Engine:
         self.t0 = self.last = time.time()
         self.fps_seen = 0
         self.frames = 0
+        self.reader = None
+        self._rot_at = time.time()
         self._build_effect()
         self.open_panel()
+        self.sync_reader()
 
     @staticmethod
     def _mtime():
@@ -120,6 +125,15 @@ class Engine:
             self.panel = None
             log(f"设备不可用：{e}")
             return False
+
+    def sync_reader(self):
+        want = bool(self.cfg.get("key_react", True))
+        if want and self.reader is None:
+            self.reader = core.KeyReader()
+            log(f"按键监听 {self.reader.node or '不可用'}")
+        elif not want and self.reader is not None:
+            self.reader.close()
+            self.reader = None
 
     def _build_effect(self):
         cls = core.EFFECTS.get(self.cfg["effect"])
@@ -150,7 +164,25 @@ class Engine:
             self.effect.brightness = float(self.cfg["brightness"])
             self.effect.apply_params(self.cfg["params"].get(self.effect_name, {}))
         self.cfg_mtime = now_m
+        self.sync_reader()
         return True
+
+    def rotate_if_needed(self, now):
+        sec = float(self.cfg.get("rotate_sec", 0) or 0)
+        if sec <= 0:
+            return
+        if now - getattr(self, "_rot_at", 0) < sec:
+            return
+        self._rot_at = now
+        names = [c.name for c in core.ORDERED if getattr(c, "name", "") != "off"]
+        if not names or self.effect_name not in names:
+            return
+        nxt = names[(names.index(self.effect_name) + 1) % len(names)]
+        self.cfg["effect"] = nxt
+        save_cfg(self.cfg)
+        self.cfg_mtime = 0.0
+        self._build_effect()
+        log(f"轮播 → {self.label()}")
 
     def push(self):
         now = time.time()
@@ -168,7 +200,13 @@ class Engine:
             if not self.open_panel():
                 return False
         try:
-            self.panel.show(self.effect.frame(now - self.t0, dt))
+            colors = self.effect.frame(now - self.t0, dt)
+            if self.reader is not None:
+                colors = core.apply_key_overlay(
+                    colors, self.reader,
+                    rgb=core.hex2rgb(self.cfg.get("key_color", "ffffff")),
+                    fade=max(0.05, float(self.cfg.get("key_fade", 450)) / 1000.0))
+            self.panel.show(colors)
         except OSError as e:
             log(f"写入失败：{e}")
             try:
@@ -279,6 +317,7 @@ def run_tray(engine):
 
     def tick():
         engine.reload_if_changed()
+        engine.rotate_if_needed(time.time())
         engine.push()
 
     def slow():
@@ -322,6 +361,7 @@ def run_headless(engine):
     log("无托盘，进入纯后台模式")
     while not stop["flag"]:
         engine.reload_if_changed()
+        engine.rotate_if_needed(time.time())
         engine.push()
         time.sleep(engine.panel.delay if engine.panel else 0.4)
     engine.close()
