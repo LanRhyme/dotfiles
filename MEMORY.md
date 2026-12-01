@@ -33,6 +33,9 @@
     - 常驻守护（2026-12-01）：`~/.local/bin/t87lightd` + `~/.config/systemd/user/t87light.service`（enabled，登录自启）。守护进程按配置持续推帧，界面只是遥控器；界面打开时写锁 `/run/user/1000/t87light-gui.lock`（内容为自己的 PID），守护进程检测到存活进程就让路，界面关闭后 1 秒内自动接管
     - 配置热加载：改 `~/.config/t87light/config.json`（灯效/颜色/亮度/速度/fps/params/running）会被守护进程 1 秒内捡起；`running:false` 即停止推帧让键盘回板载灯效
     - 实测接力：守护进程单独跑 CPU 86ms/4s、界面开着时降到 20ms（让路）、关窗后回到 93ms
+    - 系统托盘（2026-12-01）：`t87lightd` 现在是 Qt 应用，通过 StatusNotifierItem 注册到 noctalia（宿主 `org.kde.StatusNotifierWatcher`，本进程实例名 `:1.9x`）。菜单：状态行（灯效·播放中）/ 打开界面… / 停止·开始 / 亮度 30·60·100 / 退出；tooltip 带帧率，实测稳定 31 fps、CPU ≈2.5%
+    - 托盘不可用时（无 Wayland/SNI 宿主）自动降级为纯后台推帧；`ensure_wayland_env()` 会自己从 `/run/user/1000/wayland-*` 猜 WAYLAND_DISPLAY，因为 systemd 用户服务里没有这个变量
+    - 托盘验证手法：`busctl --user get-property org.kde.StatusNotifierWatcher /StatusNotifierWatcher org.kde.StatusNotifierWatcher RegisteredStatusNotifierItems` 看有没有本进程实例；菜单项可用 `busctl --user call <实例> /MenuBar com.canonical.dbusmenu Event isvu <id> clicked v s "" 0` 模拟点击
     - 颜色跟随色盘的坑：`_base_s` 曾有两处饱和度下限（0.72 与 0.6），会把白色强行染成蓝紫/暖橙，用户反馈"调不出偏白"；已改为完全跟随色盘，另加 `_white = 1 - s*1.2` 让低饱和色额外提亮（白水在 31% 亮度下会显灰）
     - 导航区（87..111）已升级：不再是暗角，有自己略浅一档的水面（v≈0.205）与稀疏独立雨滴（3~6 秒一颗，一维扩散），主键区倒影延迟 0.50 秒、幅度 0.42
   - 环境坑（沿用）：`/mnt/WindowsC` 的 ntfs3 把文件 `stat` 报成 0 块，`cp` 走 SEEK_HOLE 会抄出全零文件，跨盘复制必须用 `cat` 或 `tar`

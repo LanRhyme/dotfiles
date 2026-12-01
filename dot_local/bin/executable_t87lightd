@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""t87lightd — 键盘灯效常驻守护进程
+"""t87lightd — 键盘灯效常驻守护进程（带系统托盘）
 
-设计
-    读取 ~/.config/t87light/config.json 持续推帧，界面关掉也不影响
-    界面打开时会创建锁文件，守护进程自动让路；界面关闭后 1 秒内接管回来
-    配置文件改动（灯效/颜色/参数）会被实时热加载
+职责
+    按 ~/.config/t87light/config.json 持续推帧，界面关掉也不影响
+    托盘菜单可直接：打开界面 / 停止 / 开始 / 调亮度 / 退出
+    界面打开时写锁让路，界面关闭后 1 秒内自动接管
+    配置改动 1 秒内热加载
+
+降级
+    拿不到系统托盘（没有 Wayland/SNI 宿主）时，退化成纯后台推帧模式
 
 用法
-    t87lightd              前台跑（调试用）
-    t87lightd --once       推一帧就退出（自检）
+    t87lightd              前台跑（调试）
+    t87lightd --once       推一帧自检
     systemctl --user start|stop|restart t87light
 """
 
@@ -25,6 +29,7 @@ import t87light_core as core          # noqa: E402
 
 CONFIG = Path.home() / ".config/t87light/config.json"
 LOCK = Path(f"/run/user/{os.getuid()}/t87light-gui.lock")
+GUI_BIN = Path.home() / ".local/bin/t87light-gui"
 
 DEFAULT_CFG = {
     "effect": "rain_night", "color": "99d6ff", "brightness": 100,
@@ -34,6 +39,21 @@ DEFAULT_CFG = {
 
 def log(msg):
     print(f"[t87lightd] {msg}", flush=True)
+
+
+def ensure_wayland_env():
+    """systemd 用户服务里通常没有 WAYLAND_DISPLAY，这里自己找"""
+    if os.environ.get("WAYLAND_DISPLAY"):
+        return
+    runtime = f"/run/user/{os.getuid()}"
+    try:
+        cands = sorted(p for p in os.listdir(runtime) if p.startswith("wayland-"))
+    except OSError:
+        cands = []
+    if cands:
+        os.environ["WAYLAND_DISPLAY"] = cands[0]
+    os.environ.setdefault("QT_QPA_PLATFORM", "wayland")
+    os.environ.setdefault("XDG_RUNTIME_DIR", runtime)
 
 
 def load_cfg():
@@ -48,8 +68,15 @@ def load_cfg():
     return cfg
 
 
+def save_cfg(cfg):
+    try:
+        CONFIG.parent.mkdir(parents=True, exist_ok=True)
+        CONFIG.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def gui_active():
-    """界面在前台时让路"""
     try:
         pid = int(LOCK.read_text().strip())
     except Exception:
@@ -61,18 +88,21 @@ def gui_active():
         return False
 
 
-class Runner:
+class Engine:
+    """设备 + 灯效，界面和托盘共用这一套"""
+
     def __init__(self):
         self.panel = None
+        self._last_try = 0.0
         self.cfg = load_cfg()
         self.cfg_mtime = self._mtime()
         self.effect = None
         self.effect_name = None
         self.t0 = self.last = time.time()
+        self.fps_seen = 0
+        self.frames = 0
         self._build_effect()
-        self._open_panel()
-
-    # ---------------------------------------------------------- 资源
+        self.open_panel()
 
     @staticmethod
     def _mtime():
@@ -81,10 +111,10 @@ class Runner:
         except OSError:
             return 0.0
 
-    def _open_panel(self):
+    def open_panel(self):
         try:
             self.panel = core.Panel(fps=int(self.cfg.get("fps", 30)))
-            log(f"设备 {self.panel.path} · {self.cfg['effect']}")
+            log(f"设备 {self.panel.path}")
             return True
         except Exception as e:
             self.panel = None
@@ -95,45 +125,47 @@ class Runner:
         cls = core.EFFECTS.get(self.cfg["effect"])
         if cls is None:
             cls = core.RainbowFlow
-        values = self.cfg["params"].get(cls.name, {})
         self.effect = cls(color=core.hex2rgb(self.cfg["color"]),
                           speed=float(self.cfg["speed"]),
                           brightness=float(self.cfg["brightness"]),
-                          params=values)
+                          params=self.cfg["params"].get(cls.name, {}))
         self.effect.reset()
         self.effect_name = cls.name
         self.t0 = self.last = time.time()
         log(f"灯效 {cls.label}")
+        return cls
 
-    def _apply_cfg(self):
+    def reload_if_changed(self):
+        now_m = self._mtime()
+        if now_m == self.cfg_mtime:
+            return False
         self.cfg = load_cfg()
-        cfg = self.cfg
         if self.panel:
-            self.panel.delay = 1.0 / max(1, int(cfg.get("fps", 30)))
-        if cfg["effect"] != self.effect_name or self.effect is None:
+            self.panel.delay = 1.0 / max(1, int(self.cfg.get("fps", 30)))
+        if self.cfg["effect"] != self.effect_name:
             self._build_effect()
         else:
-            self.effect.color = core.hex2rgb(cfg["color"])
-            self.effect.speed = max(0.05, float(cfg["speed"]))
-            self.effect.brightness = float(cfg["brightness"])
-            self.effect.apply_params(cfg["params"].get(self.effect_name, {}))
-        self.cfg_mtime = self._mtime()
+            self.effect.color = core.hex2rgb(self.cfg["color"])
+            self.effect.speed = max(0.05, float(self.cfg["speed"]))
+            self.effect.brightness = float(self.cfg["brightness"])
+            self.effect.apply_params(self.cfg["params"].get(self.effect_name, {}))
+        self.cfg_mtime = now_m
+        return True
 
-    # ---------------------------------------------------------- 主循环
-
-    def step(self, now):
+    def push(self):
+        now = time.time()
         dt = now - self.last
         self.last = now
         if not self.cfg.get("running", True):
             return False
         if gui_active():
-            self.t0 += dt          # 界面在推帧，等他关了再接着走
+            self.t0 += dt
             return False
         if not self.panel:
-            if now - getattr(self, "_last_try", 0) < 3.0:
+            if now - self._last_try < 3.0:
                 return False
             self._last_try = now
-            if not self._open_panel():
+            if not self.open_panel():
                 return False
         try:
             self.panel.show(self.effect.frame(now - self.t0, dt))
@@ -145,7 +177,12 @@ class Runner:
                 pass
             self.panel = None
             return False
+        self.frames += 1
         return True
+
+    def label(self):
+        cls = core.EFFECTS.get(self.effect_name)
+        return cls.label if cls else self.effect_name
 
     def close(self):
         if self.panel:
@@ -156,40 +193,156 @@ class Runner:
             self.panel = None
 
 
-def main():
-    once = "--once" in sys.argv
+# ------------------------------------------------------------------ 托盘
 
-    if once:
-        r = Runner()
-        ok = r.step(time.time())
-        if r.panel:
-            try:
-                r.panel.show([(0, 0, 0)] * core.LEDS)
-            except OSError:
-                pass
-            r.close()
-        log("单帧自检完成" if ok else "单帧自检：当前不应推流")
-        return 0
+def make_icon(rgb=(150, 220, 255)):
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 
+    pm = QPixmap(64, 64)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(QPen(QColor(40, 44, 50), 3))
+    p.setBrush(QColor(*[min(255, int(c * 0.35)) for c in rgb]))
+    p.drawRoundedRect(QRectF(4, 16, 56, 32), 7, 7)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(*rgb))
+    for row in range(2):
+        for col in range(5):
+            if row == 1 and 1 < col < 4:
+                continue
+            p.drawRoundedRect(QRectF(10 + col * 9, 23 + row * 11, 7, 7), 2, 2)
+    p.end()
+    return QIcon(pm)
+
+
+def run_tray(engine):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+    app = QApplication(sys.argv[:1])
+    app.setApplicationName("T87 灯效")
+    app.setQuitOnLastWindowClosed(False)
+
+    tray = QSystemTrayIcon(make_icon(core.hex2rgb(engine.cfg["color"])), app)
+    menu = QMenu()
+
+    info = QAction("雨夜积水", menu)
+    info.setEnabled(False)
+    menu.addAction(info)
+    menu.addSeparator()
+
+    act_open = QAction("打开界面…", menu)
+    menu.addAction(act_open)
+
+    act_run = QAction("停止", menu)
+    menu.addAction(act_run)
+
+    bright_menu = QMenu("亮度", menu)
+    for pct in (30, 60, 100):
+        a = QAction(f"{pct}%", bright_menu)
+        a.triggered.connect(lambda _=False, v=pct: set_brightness(engine, v))
+        bright_menu.addAction(a)
+    menu.addMenu(bright_menu)
+
+    menu.addSeparator()
+    act_quit = QAction("退出（停掉灯效）", menu)
+    menu.addAction(act_quit)
+
+    tray.setContextMenu(menu)
+
+    def sync_menu():
+        info.setText(f"{engine.label()} · {'播放中' if engine.cfg.get('running', True) else '已停止'}")
+        act_run.setText("停止" if engine.cfg.get("running", True) else "开始")
+        tray.setIcon(make_icon(core.hex2rgb(engine.cfg["color"])))
+        tray.setToolTip(f"T87 灯效 · {engine.label()} · {engine.fps_seen} 帧/秒")
+
+    def toggle_run():
+        engine.cfg["running"] = not engine.cfg.get("running", True)
+        save_cfg(engine.cfg)
+        engine.cfg_mtime = 0.0
+        sync_menu()
+
+    def open_gui():
+        if GUI_BIN.exists():
+            os.system(f"setsid nohup {GUI_BIN} >/dev/null 2>&1 &")
+
+    def do_quit():
+        engine.close()
+        app.quit()
+
+    act_open.triggered.connect(open_gui)
+    act_run.triggered.connect(toggle_run)
+    act_quit.triggered.connect(do_quit)
+
+    def tick():
+        engine.reload_if_changed()
+        engine.push()
+
+    def slow():
+        engine.fps_seen = engine.frames
+        engine.frames = 0
+        sync_menu()
+
+    ft = QTimer()
+    ft.timeout.connect(tick)
+    ft.start(max(16, int(1000 / max(1, int(engine.cfg.get("fps", 30))))))
+    st = QTimer()
+    st.timeout.connect(slow)
+    st.start(1000)
+
+    sync_menu()
+    tray.show()
+    log("托盘已注册，守护进程运行中")
+
+    # 退出信号也走清理
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: do_quit())
+
+    return app.exec()
+
+
+def set_brightness(engine, pct):
+    engine.cfg["brightness"] = pct
+    engine.effect.brightness = float(pct)
+    save_cfg(engine.cfg)
+
+
+def run_headless(engine):
     stop = {"flag": False}
 
     def on_signal(*_a):
         stop["flag"] = True
 
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, on_signal)
 
-    runner = Runner()
-    log("守护进程已启动")
+    log("无托盘，进入纯后台模式")
     while not stop["flag"]:
-        now = time.time()
-        if now - runner.cfg_mtime > 1.0 and runner._mtime() != runner.cfg_mtime:
-            runner._apply_cfg()
-        runner.step(now)
-        time.sleep(runner.panel.delay if runner.panel else 0.4)
-    runner.close()
+        engine.reload_if_changed()
+        engine.push()
+        time.sleep(engine.panel.delay if engine.panel else 0.4)
+    engine.close()
     log("已退出")
-    return 0
+
+
+def main():
+    if "--once" in sys.argv:
+        r = Engine()
+        ok = r.push()
+        r.close()
+        log("单帧自检完成" if ok else "单帧自检：当前不该推流")
+        return 0
+
+    ensure_wayland_env()
+    engine = Engine()
+    try:
+        return run_tray(engine)
+    except Exception as e:
+        log(f"托盘不可用（{type(e).__name__}: {e}）")
+        return run_headless(engine)
 
 
 if __name__ == "__main__":
