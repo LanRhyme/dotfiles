@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QIcon, QLinearGradient, QPainter,
                            QPen, QPixmap)
-from PySide6.QtWidgets import (QApplication, QColorDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QMainWindow, QPushButton,
                                QScrollArea, QSizePolicy, QSlider, QVBoxLayout,
                                QWidget)
@@ -259,6 +259,7 @@ class Main(QMainWindow):
         self._apply_style()
         self._connect_device()
         self._select_effect(self.cfg["effect"], save=False)
+        self.kb_reader = core.KeyReader()
         self._hold_lock()
 
         self.timer = QTimer(self)
@@ -372,6 +373,28 @@ class Main(QMainWindow):
                                   lambda v: f"{v/10:.1f}×", self._on_speed)
         self.fps = self._slider(cv, "帧率", 15, 40, int(self.cfg.get("fps", 30)),
                                 lambda v: f"{v} fps", self._on_fps)
+
+        adv = QLabel("高级")
+        adv.setObjectName("group")
+        cv.addWidget(adv)
+
+        self.key_check = QCheckBox("按键反应")
+        self.key_check.setChecked(bool(self.cfg.get("key_react", True)))
+        self.key_check.setCursor(Qt.PointingHandCursor)
+        self.key_check.toggled.connect(self._on_key_react)
+        cv.addWidget(self.key_check)
+
+        self.key_fade = self._slider(cv, "余辉", 50, 900, int(self.cfg.get("key_fade", 450)),
+                                     lambda v: f"{v} ms", self._on_key_fade)
+
+        self.rot_check = QCheckBox("灯效轮播")
+        self.rot_check.setChecked(int(self.cfg.get("rotate_sec", 0) or 0) > 0)
+        self.rot_check.setCursor(Qt.PointingHandCursor)
+        self.rot_check.toggled.connect(self._on_rotate)
+        cv.addWidget(self.rot_check)
+
+        self.rot_sec = self._slider(cv, "间隔", 1, 30, max(1, int((self.cfg.get("rotate_sec", 0) or 60) // 60)),
+                                    lambda v: f"{v} 分", self._on_rotate_sec)
 
         self.param_title = QLabel("效果参数")
         self.param_title.setObjectName("group")
@@ -650,6 +673,24 @@ class Main(QMainWindow):
         if self.running:
             self.status.setText(f"正在推流 · {shown} 帧/秒 · {self.effect.label}")
             self.kb.set_meta(fps=shown)
+
+    def _on_key_react(self, on):
+        self.cfg["key_react"] = bool(on)
+        save_cfg(self.cfg)
+
+    def _on_key_fade(self, v):
+        self.cfg["key_fade"] = int(v)
+        save_cfg(self.cfg)
+
+    def _on_rotate(self, on):
+        self.cfg["rotate_sec"] = 60 if on else 0
+        self.rot_sec.setValue(1)
+        save_cfg(self.cfg)
+
+    def _on_rotate_sec(self, v):
+        if self.cfg.get("rotate_sec", 0):
+            self.cfg["rotate_sec"] = int(v) * 60
+            save_cfg(self.cfg)
 
     def _on_bright(self, v):
         self.cfg["brightness"] = v
