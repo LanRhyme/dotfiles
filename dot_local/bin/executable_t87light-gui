@@ -15,7 +15,7 @@ from pathlib import Path
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QIcon, QLinearGradient, QPainter,
                            QPen, QPixmap)
-from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog, QFrame, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QFrame, QGridLayout, QLineEdit,
                                QHBoxLayout, QLabel, QMainWindow, QPushButton,
                                QScrollArea, QSizePolicy, QSlider, QVBoxLayout,
                                QWidget)
@@ -79,6 +79,204 @@ TOTAL_W = core.LAYOUT_W
 TOTAL_H = 6.85
 CAPTION = 18.0
 TOPBAND = 16.0
+
+
+class SVSquare(QWidget):
+    """饱和度/明度二维方块"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.h = 0.58
+        self.s = 0.6
+        self.v = 1.0
+        self._drag = False
+        self.on_change = None
+        self.setMinimumSize(200, 150)
+        self.setCursor(Qt.CrossCursor)
+
+    def set_hue(self, h):
+        self.h = max(0.0, min(1.0, h))
+        self.update()
+
+    def set_color(self, r, g, b):
+        from PySide6.QtGui import QColor
+        c = QColor(r, g, b)
+        self.h = max(0.0, c.hsvHueF())
+        self.s = c.hsvSaturationF()
+        self.v = c.valueF()
+        self.update()
+
+    def color(self):
+        from PySide6.QtGui import QColor
+        return QColor.fromHsvF(self.h, self.s, self.v)
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QColor
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        r = self.rect().adjusted(0, 0, -1, -1)
+
+        base = QColor.fromHsvF(self.h, 1.0, 1.0)
+        p.fillRect(r, base)
+
+        gs = QLinearGradient(r.topLeft(), r.topRight())
+        gs.setColorAt(0.0, QColor(255, 255, 255))
+        gs.setColorAt(1.0, QColor(255, 255, 255, 0))
+        p.fillRect(r, gs)
+
+        gv = QLinearGradient(r.topLeft(), r.bottomLeft())
+        gv.setColorAt(0.0, QColor(0, 0, 0, 0))
+        gv.setColorAt(1.0, QColor(0, 0, 0, 255))
+        p.fillRect(r, gv)
+
+        p.setPen(QPen(QColor(0, 0, 0, 90), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(r)
+
+        # 光标
+        cx = r.left() + self.s * r.width()
+        cy = r.top() + (1.0 - self.v) * r.height()
+        p.setPen(QPen(QColor(255, 255, 255, 230), 2))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), 7, 7)
+        p.setPen(QPen(QColor(0, 0, 0, 160), 1))
+        p.drawEllipse(QPointF(cx, cy), 8.5, 8.5)
+        p.end()
+
+    def _pick(self, pos):
+        r = self.rect().adjusted(0, 0, -1, -1)
+        self.s = max(0.0, min(1.0, (pos.x() - r.left()) / max(1, r.width())))
+        self.v = max(0.0, min(1.0, 1.0 - (pos.y() - r.top()) / max(1, r.height())))
+        self.update()
+        if self.on_change:
+            self.on_change(self.color())
+
+    def mousePressEvent(self, e):
+        self._drag = True
+        self._pick(e.position())
+
+    def mouseMoveEvent(self, e):
+        if self._drag:
+            self._pick(e.position())
+
+    def mouseReleaseEvent(self, _e):
+        self._drag = False
+
+
+class HueBar(QWidget):
+    """色相条"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.h = 0.58
+        self._drag = False
+        self.on_change = None
+        self.setFixedWidth(20)
+        self.setMinimumHeight(150)
+        self.setCursor(Qt.SizeVerCursor)
+
+    def paintEvent(self, _e):
+        from PySide6.QtGui import QColor
+        p = QPainter(self)
+        g = QLinearGradient(0, 0, 0, self.height())
+        for i in range(0, 21):
+            g.setColorAt(i / 20.0, QColor.fromHsvF(min(0.999, i / 20.0), 1.0, 1.0))
+        p.fillRect(self.rect(), g)
+        y = int(self.h * self.height())
+        p.setPen(QPen(QColor(255, 255, 255, 230), 2))
+        p.drawLine(0, y, self.width(), y)
+        p.end()
+
+    def _pick(self, pos):
+        self.h = max(0.0, min(1.0, pos.y() / max(1, self.height())))
+        self.update()
+        if self.on_change:
+            self.on_change(self.h)
+
+    def mousePressEvent(self, e):
+        self._drag = True
+        self._pick(e.position())
+
+    def mouseMoveEvent(self, e):
+        if self._drag:
+            self._pick(e.position())
+
+    def mouseReleaseEvent(self, _e):
+        self._drag = False
+
+
+class ColorPopup(QFrame):
+    """HSV 方形拾色器弹窗"""
+
+    def __init__(self, rgb, on_pick, parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("picker")
+        self.on_pick = on_pick
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 14, 14, 12)
+        lay.setSpacing(10)
+
+        body = QHBoxLayout()
+        body.setSpacing(10)
+        self.sq = SVSquare()
+        self.sq.setFixedSize(200, 150)
+        self.hue = HueBar()
+        self.hue.setFixedHeight(150)
+        body.addWidget(self.sq)
+        body.addWidget(self.hue)
+        lay.addLayout(body)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.hex_edit = QLineEdit()
+        self.hex_edit.setPlaceholderText("#RRGGBB")
+        self.hex_edit.setMaximumWidth(110)
+        self.preview = QFrame()
+        self.preview.setFixedSize(38, 30)
+        self.preview.setObjectName("preview")
+        row.addWidget(self.hex_edit)
+        row.addWidget(self.preview)
+        row.addStretch(1)
+        lay.addLayout(row)
+
+        self.sq.on_change = self._from_square
+        self.hue.on_change = self._from_hue
+        self.sq.set_color(*rgb)
+        self.hue.h = self.sq.h
+        self.hex_edit.setText("%02X%02X%02X" % tuple(rgb))
+        self.hex_edit.editingFinished.connect(self._from_hex)
+        self._sync_preview()
+
+    def _from_square(self, c):
+        self._emit(c)
+
+    def _from_hue(self, h):
+        self.sq.set_hue(h)
+        self._emit(self.sq.color())
+
+    def _from_hex(self):
+        try:
+            t = self.hex_edit.text().strip().lstrip("#")
+            r, g, b = int(t[0:2], 16), int(t[2:4], 16), int(t[4:6], 16)
+        except (ValueError, IndexError):
+            return
+        self.sq.set_color(r, g, b)
+        self.hue.h = self.sq.h
+        self.hue.update()
+        self._sync_preview()
+        self.on_pick((r, g, b))
+
+    def _emit(self, c):
+        rgb = (c.red(), c.green(), c.blue())
+        self.hex_edit.setText("%02X%02X%02X" % rgb)
+        self._sync_preview()
+        self.on_pick(rgb)
+
+    def _sync_preview(self):
+        c = self.sq.color()
+        self.preview.setStyleSheet(
+            f"background:#{c.red():02x}{c.green():02x}{c.blue():02x};"
+            f"border-radius:6px;border:1px solid rgba(255,255,255,0.18);")
 
 
 class KeyboardView(QWidget):
@@ -271,6 +469,8 @@ class Main(QMainWindow):
 
         if self.panel:
             self._toggle_run(True)
+        if os.environ.get("T87_PICKER_DEMO"):
+            QTimer.singleShot(700, self._pick_color)
 
     # ------------------------------------------------------------ UI
 
@@ -495,7 +695,11 @@ class Main(QMainWindow):
                                font-weight: 700; text-align: center;
                                border-radius: 12px; }}
         QPushButton#primary:hover {{ background: {p['primary_fixed']}; }}
-        QPushButton#swatch {{ min-width: 92px; text-align: center;
+        QFrame#picker {{ background: #23211F; border: 1px solid #3A3733; border-radius: 12px; }}
+QFrame#preview {{ border-radius: 6px; }}
+QLineEdit {{ background: #1B1A18; border: 1px solid #3A3733; border-radius: 6px;
+            padding: 5px 8px; color: #E8E4DD; font-size: 12px; }}
+QPushButton#swatch {{ min-width: 92px; text-align: center;
                               font-family: monospace; }}
         QSlider::groove:horizontal {{ height: 6px; border-radius: 3px;
                                       background: {p['surface_container_high']}; }}
@@ -615,12 +819,24 @@ class Main(QMainWindow):
             self.effect.color = c
 
     def _pick_color(self):
-        c = QColorDialog.getColor(QColor(*core.hex2rgb(self.cfg["color"])), self,
-                                  "选择颜色", QColorDialog.DontUseNativeDialog)
-        if c.isValid():
-            self.cfg["color"] = "%02x%02x%02x" % (c.red(), c.green(), c.blue())
+        def picked(rgb):
+            self.cfg["color"] = "%02x%02x%02x" % rgb
             self._refresh_swatch()
-            save_cfg(self.cfg)
+            if self.effect is not None:
+                self.effect.color = core.hex2rgb(self.cfg["color"])
+            # 拖动时高频触发，落盘做个节流
+            if getattr(self, "_save_job", None) is not None:
+                self._save_job.stop()
+            self._save_job = QTimer(self)
+            self._save_job.setSingleShot(True)
+            self._save_job.timeout.connect(lambda: save_cfg(self.cfg))
+            self._save_job.start(220)
+
+        pop = ColorPopup(core.hex2rgb(self.cfg["color"]), picked, self)
+        btn = self.color_btn
+        pos = btn.mapToGlobal(btn.rect().bottomLeft())
+        pop.move(pos.x() - pop.sizeHint().width() + btn.width(), pos.y() + 6)
+        pop.show()
 
     # ------------------------------------------------------------ 运行
 
