@@ -423,7 +423,12 @@ class KeyboardView(QWidget):
 
 
 def gradient_icon(tint, size=QSize(64, 20)):
-    a, b = tint
+    # 兼容两种写法：((r,g,b),(r,g,b)) 双色，或单个 (r,g,b)
+    if tint and len(tint) == 2 and isinstance(tint[0], (tuple, list)):
+        a, b = tint
+    else:
+        a = tuple(tint)
+        b = tuple(max(0, min(255, int(c * 0.42 + 18))) for c in a)
     pm = QPixmap(size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)

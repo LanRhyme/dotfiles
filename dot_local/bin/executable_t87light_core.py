@@ -194,6 +194,34 @@ def rgb2hex(c):
 
 # ---------------------------------------------------------------- 灯效
 
+
+def vnoise(x, y, t=0.0):
+    """三线性平滑值噪声，够便宜，用来做云/极光/熔岩"""
+    xi = math.floor(x); yi = math.floor(y); zi = math.floor(t)
+    xf = x - xi; yf = y - yi; zf = t - zi
+    u = xf * xf * (3 - 2 * xf)
+    v = yf * yf * (3 - 2 * yf)
+    w = zf * zf * (3 - 2 * zf)
+
+    def h(i, j, k):
+        n = (i * 374761393 + j * 668265263 + k * 1442695040888963407) & 0xFFFFFFFF
+        n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+        return ((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+
+    x0 = int(xi); y0 = int(yi); z0 = int(zi)
+    c000 = h(x0, y0, z0);       c100 = h(x0 + 1, y0, z0)
+    c010 = h(x0, y0 + 1, z0);   c110 = h(x0 + 1, y0 + 1, z0)
+    c001 = h(x0, y0, z0 + 1);   c101 = h(x0 + 1, y0, z0 + 1)
+    c011 = h(x0, y0 + 1, z0 + 1); c111 = h(x0 + 1, y0 + 1, z0 + 1)
+    x00 = c000 + (c100 - c000) * u
+    x10 = c010 + (c110 - c010) * u
+    x01 = c001 + (c101 - c001) * u
+    x11 = c011 + (c111 - c011) * u
+    y0v = x00 + (x10 - x00) * v
+    y1v = x01 + (x11 - x01) * v
+    return y0v + (y1v - y0v) * w
+
+
 class Effect:
     """灯效基类：每帧返回长度 LEDS 的 [(r,g,b)]
 
