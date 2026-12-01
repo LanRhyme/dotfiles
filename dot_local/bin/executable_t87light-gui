@@ -881,9 +881,9 @@ QPushButton#swatch {{ min-width: 92px; text-align: center;
             return
         colors = self.effect.frame(now - self.t0, dt)
         if getattr(self, "kb_reader", None) is not None and self.cfg.get("key_react", True):
+            krgb, kboost = core.key_flash_for(self.effect, self.cfg)
             colors = core.apply_key_overlay(
-                colors, self.kb_reader,
-                rgb=core.hex2rgb(self.cfg.get("key_color", "ffffff")),
+                colors, self.kb_reader, rgb=krgb, boost=kboost,
                 fade=max(0.05, float(self.cfg.get("key_fade", 450)) / 1000.0))
         try:
             self.panel.show(colors)

@@ -213,9 +213,9 @@ class Engine:
         try:
             colors = self.effect.frame(now - self.t0, dt)
             if self.reader is not None:
+                krgb, kboost = core.key_flash_for(self.effect, self.cfg)
                 colors = core.apply_key_overlay(
-                    colors, self.reader,
-                    rgb=core.hex2rgb(self.cfg.get("key_color", "ffffff")),
+                    colors, self.reader, rgb=krgb, boost=kboost,
                     fade=max(0.05, float(self.cfg.get("key_fade", 450)) / 1000.0))
             self.panel.show(colors)
         except OSError as e:

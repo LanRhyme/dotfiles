@@ -71,6 +71,8 @@ class RainNight(Effect):
         {"key": "nav", "label": "导航区", "lo": 0, "hi": 200, "default": 100},
         {"key": "keyrip", "label": "按键水花", "lo": 0, "hi": 200, "default": 120},
     ]
+    key_flash = (200, 236, 255)
+    key_boost = 0.80
 
     # ---------------------------------------------------------- 状态
 
