@@ -6,12 +6,12 @@
 
 ## 最近动态
 
-- **UU 远程黑屏回归修复 (2026-12-03, 服务侧已修、待手机连入验证)**:
+- **UU 远程黑屏回归修复 (2026-12-03, 已修复并实机验证)**:
   - 现象: 手机 UU 连入本机黑屏；根因是 10-18 老问题回归 —— 11-28 `uu-remote-bin` 0.1.19→0.2.68 升级把当年改过的 unit 覆盖回包版（`WantedBy=default.target` + 写死 `DISPLAY=:0`），linger 下服务早于 niri 登录启动（本次 12:06 启动 < X0 socket 12:09 创建），进程环境缺 `WAYLAND_DISPLAY`，fd 表无任何显示服务器连接，抓屏初始化落空
   - 0.2.68 二进制本身在 niri 正常: `desktop-video-probe` 带 `WAYLAND_DISPLAY` 即成功（wayland:native 1920x1080、libx264 5 帧 IDR 正常），仅去掉该变量即复现 `Wayland initialization failed (-1); requires screencopy...`；nvenc 探针失败自动回落 CPU 编码（cpu=ok）非致命；原生 wayland 引擎在 niri 26.04 实测可用（探针成功），无需 portal 后端
   - 修复: 用户级覆盖单元 `~/.config/systemd/user/uu-remote-native.service`（chezmoi 托管，提交 c063fc0），照 captive-portal-monitor 范式 `After+PartOf+WantedBy=graphical-session.target`；niri.service `BindsTo=graphical-session.target` 且 niri 先 import-environment 再拉起 target，故服务启动时管理器环境已含 Wayland 变量；disable 移除旧 default.target.wants 链接 → enable + restart，新进程 WAYLAND_DISPLAY/NIRI_SOCKET/XDG_CURRENT_DESKTOP 齐备、信令 CONNECTED/ready
   - 诊断手法: `uuremote-server doctor`（会话/后端/编码器/账号总览，注意它继承当前 shell 环境、不代表服务进程）、`desktop-video-probe`（抓屏+编码探针）、`--help` 列全部探针子命令；服务进程真实环境看 `tr '\0' '\n' < /proc/<pid>/environ`；journal 心跳噪音用 `grep -viE 'signaling|heartbeat|Device status'` 过滤；用户 journal 会滚动丢历史（本次只剩 3 小时）
-  - 待办: 手机实际连入验证画面与键鼠；重启后若复发先查 `graphical-session.target.wants` 链接与服务进程环境
+  - 实机验证（22:34 手机连入）: wayland:native 1920x1080 抓屏、libx265 编码、音频 opus 48k 启动，Video receiver report lost=0 且序号持续增长，motion/button 输入正常落地；ICE 走 relay 中继（WAN 场景正常，RTT 42~175ms），TURN TCP 反射探测超时非致命；重启后若复发先查 `graphical-session.target.wants` 链接与服务进程环境
 
 - **Lumo 装过又卸了 · 自研键盘灯效 t87light (2026-11-30)**:
   - 用户先要装 Lumo（lumo.show，第三方键盘实时灯效，只有 Windows/macOS 版）。Wine 方案能跑（.NET 8 自包含 + WebView2 109 固定版运行时 + `--disable-direct-composition --disable-gpu-compositing` 写 HKLM 策略 + Wine 虚拟桌面），但**窗口画面贴不上去**（Wine 的 dcomp 是空实现，WebView2 ≥110 直接 CHECK 崩 0x80000003），只能靠 CDP 驱动看不见的界面 —— 用户觉得别扭，要求卸载改自研
