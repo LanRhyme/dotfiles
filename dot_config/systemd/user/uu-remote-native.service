@@ -1,0 +1,15 @@
+# 用户级覆盖：随桌面会话启动，确保 niri 已导入 WAYLAND_DISPLAY（包版单元挂 default.target，linger 下早于桌面启动会黑屏）
+[Unit]
+Description=UU Remote Linux host (unofficial)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Environment=RUST_LOG=info
+Environment=DISPLAY=:0
+ExecStart=/usr/bin/uuremote-server
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
