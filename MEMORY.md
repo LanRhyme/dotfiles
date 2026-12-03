@@ -6,6 +6,13 @@
 
 ## 最近动态
 
+- **UU 远程黑屏回归修复 (2026-12-03, 服务侧已修、待手机连入验证)**:
+  - 现象: 手机 UU 连入本机黑屏；根因是 10-18 老问题回归 —— 11-28 `uu-remote-bin` 0.1.19→0.2.68 升级把当年改过的 unit 覆盖回包版（`WantedBy=default.target` + 写死 `DISPLAY=:0`），linger 下服务早于 niri 登录启动（本次 12:06 启动 < X0 socket 12:09 创建），进程环境缺 `WAYLAND_DISPLAY`，fd 表无任何显示服务器连接，抓屏初始化落空
+  - 0.2.68 二进制本身在 niri 正常: `desktop-video-probe` 带 `WAYLAND_DISPLAY` 即成功（wayland:native 1920x1080、libx264 5 帧 IDR 正常），仅去掉该变量即复现 `Wayland initialization failed (-1); requires screencopy...`；nvenc 探针失败自动回落 CPU 编码（cpu=ok）非致命；原生 wayland 引擎在 niri 26.04 实测可用（探针成功），无需 portal 后端
+  - 修复: 用户级覆盖单元 `~/.config/systemd/user/uu-remote-native.service`（chezmoi 托管，提交 c063fc0），照 captive-portal-monitor 范式 `After+PartOf+WantedBy=graphical-session.target`；niri.service `BindsTo=graphical-session.target` 且 niri 先 import-environment 再拉起 target，故服务启动时管理器环境已含 Wayland 变量；disable 移除旧 default.target.wants 链接 → enable + restart，新进程 WAYLAND_DISPLAY/NIRI_SOCKET/XDG_CURRENT_DESKTOP 齐备、信令 CONNECTED/ready
+  - 诊断手法: `uuremote-server doctor`（会话/后端/编码器/账号总览，注意它继承当前 shell 环境、不代表服务进程）、`desktop-video-probe`（抓屏+编码探针）、`--help` 列全部探针子命令；服务进程真实环境看 `tr '\0' '\n' < /proc/<pid>/environ`；journal 心跳噪音用 `grep -viE 'signaling|heartbeat|Device status'` 过滤；用户 journal 会滚动丢历史（本次只剩 3 小时）
+  - 待办: 手机实际连入验证画面与键鼠；重启后若复发先查 `graphical-session.target.wants` 链接与服务进程环境
+
 - **Lumo 装过又卸了 · 自研键盘灯效 t87light (2026-11-30)**:
   - 用户先要装 Lumo（lumo.show，第三方键盘实时灯效，只有 Windows/macOS 版）。Wine 方案能跑（.NET 8 自包含 + WebView2 109 固定版运行时 + `--disable-direct-composition --disable-gpu-compositing` 写 HKLM 策略 + Wine 虚拟桌面），但**窗口画面贴不上去**（Wine 的 dcomp 是空实现，WebView2 ≥110 直接 CHECK 崩 0x80000003），只能靠 CDP 驱动看不见的界面 —— 用户觉得别扭，要求卸载改自研
   - 已彻底卸载：`~/.local/opt/lumo`、`~/.local/share/lumo`（Wine 前缀 499M）、`~/.cache/lumo`、`~/tmp/lumo`、`~/tmp/proto` 及三个入口文件，chezmoi 源仓库同名文件与提交（`89c3255`）
@@ -297,7 +304,7 @@
 
 - **Tailscale (PC)**：`tailscale 1.104.5-1.1`，系统服务 `tailscaled`（drop-in `proxy.conf` 强制走 7890 代理，不可删）；`OperatorUser=lanrhyme`，常规操作免 root；自愈看门狗 `tailscale-watchdog.service`（enabled）；出网依赖 FlClash，已配 `~/.config/autostart/flclash.desktop` 开机自启；serve 配置见最近动态
 - **nanoMuse / NyanoMuse**：已于 2026-11-18 完全删除（桌面端、CLI 链接、cloud 服务、源码仓库全部清除，详见「已弃用/已删除」）；手机上若仍装有 `io.github.nanomuse.app` 需另行 ADB 卸载
-- **网易 UU 远程被控端 (uu-remote-linux)**：社区原生 Rust 被控端（`/usr/bin/uuremote-server`，集成 `--features wayland,portal`）；用户服务 `uu-remote-native.service`（自启常驻，支持 Wayland 活跃 Socket 自动探测与重载自愈）；依赖 `/dev/uinput` 与 `xdg-desktop-portal`；凭据在 `~/.config/uuremote/config.json`
+- **网易 UU 远程被控端 (uu-remote-bin 0.2.68)**：社区原生 Rust 被控端 `/usr/bin/uuremote-server`（构建特性 wayland,portal,engine-plugins，引擎库 `/usr/lib/uu-remote-linux/libuu-{wayland,portal}.so`）；用户服务 `uu-remote-native.service` 为 chezmoi 托管的**用户级覆盖版**，挂 graphical-session.target 随桌面启动（包版单元挂 default.target 会早于 niri 启动致黑屏，详见最近动态 12-03）；依赖 `/dev/uinput`（包带 udev 规则）；凭据在 `~/.config/uuremote/config.json`；自带 `doctor` / `desktop-video-probe` 等诊断子命令；包内另有 uu-virtual-desktop.service（Xvfb 虚拟桌面，未启用）
 - **Antigravity 星语猫娘桌宠**：已于 2026-11-22 关闭（`~/.gemini/config/config.json` 的 `plugins["star-pet"].enabled=false` + 数据目录 `settings.json` 的 `enabled=false`，宿主重启后不再拉起 sidecar，页内 `#star-pet-host` 也不再注入；插件目录仍由 chezmoi 托管，想恢复把 enabled 改回 true 再重启）；插件位于 `~/.gemini/config/plugins/star-pet/`（main.mjs 编排 + layer.mjs Shadow DOM 图层），控制入口 `~/.local/bin/star-pet status|on|off|scale|state|log`，改的是插件数据目录的 `settings.json`（sidecar 每 2 秒重读）；皮肤只铺当前壁纸不覆盖主题变量，遮罩取宿主 `var(--background)` 默认 0.4；宿主重拉 sidecar 约 45 秒，识别新代码看 `pet.log` 里是否有新的 `injected layer`
 - **FlClash（主力，Bettbox 已弃）**：AUR 包 `flclash-bin 0.8.93-1`，数据位于 `~/.local/share/com.follow.clash/`，mixed-port 7890，开机自启由 chezmoi 托管的 `~/.config/autostart/flclash.desktop` 拉起；TUN 设备名 `FlClash`，栈与 mtu 见最近动态；`~/.cache/Shelly` 曾泄漏大量 `.db.part` 碎片需定期清；`bettbox-bin` 已于 2026-11-18 弃用并卸载（原 mixed-port 同为 7890，谁先起谁占，BettboxCore 内置 SUID root 免密启 TUN）；`clash-verge-rev-bin` 同期卸载，7897 / 9097 早已无监听
 - **Xiaomi MiMo（桌面版 + CLI）**：已于 2026-11-18 卸载，包与 CLI 目录全部清除；历史踩坑备忘：官方包漏打 `node-machine-id` 会导致登录缺 `deviceId`，曾于 PKGBUILD 补丁改读 `/etc/machine-id` 修复 `app.asar`
@@ -335,6 +342,7 @@
 
 ## 踩坑速查
 
+- **UU 远程黑屏先查服务启动时序**：对比服务进程环境（`tr '\0' '\n' < /proc/<pid>/environ`）与 `systemctl --user show-environment`，缺 `WAYLAND_DISPLAY` 即服务早于 niri 启动；AUR 包升级会覆盖 /usr/lib 下的定制 unit 让老问题回归，用户级覆盖单元（`~/.config/systemd/user/` 同名文件）不受包升级影响；抓屏链路验证用 `uuremote-server desktop-video-probe`（注意探针继承当前 shell 环境，模拟服务环境要 `env -u WAYLAND_DISPLAY`），总览用 `doctor`
 - **AUR 报「未能构建的软件包」先分三类**：`install: 调用 stat 失败` 是上游目录漂移（改路径即可）；`一个或多个文件没有通过有效性检查` 先别怀疑投毒，用 `bsdtar -xOf <pkg>.deb ./control.tar.* | tar -xO ./control` 看真实版本，腾讯/网易这类版本无关下载地址会静默换包，AUR 滞后就会校验失败；`rust-lld: undefined symbol` 见下一条 LTO
 - **CachyOS 上编 Rust 包（经 cc crate 编 C 源码）报 rust-lld 找不到符号**：`/etc/makepkg.conf` 的 `OPTIONS=(lto)` 会让 `/usr/share/makepkg/buildenv/lto.sh` 往 CFLAGS 加 `-flto=auto`，`libspa-sys` 之类产出只含 `.gnu.lto_*` 段的 GCC slim-LTO 对象，而 rustc 1.90+ 默认用 rust-lld、它不加载 GCC LTO 插件，静态库里的符号在链接期全部丢失；判据 `readelf -SW <obj> | grep -c gnu.lto` 非 0 即中招；处理是 PKGBUILD 加 `options+=(!lto)`，或让构建脚本末尾追加 `-fno-lto`（GCC 后者覆盖前者），上游已修就优先前移 `_commit`
 - **本地修好 AUR 包之后别指望 paru 自动跟上**：pacman 只按版本号比较，本地手搓的包版本高于 AUR 就不会降级；版本号相同（只修 PKGBUILD 的 pkgrel 未变）则永远不会重建，要 `paru -S --rebuild <pkg>`；paru 缓存目录 `~/.cache/paru/clone/<pkg>/` 是 git 仓库，手改的 PKGBUILD 下次 `git pull` 会被覆盖，补丁务必另存
