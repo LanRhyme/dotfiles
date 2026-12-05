@@ -6,6 +6,13 @@
 
 ## 最近动态
 
+- **换新机 · 一加 15T 接入 + PC 侧 Tailscale 登出待修 (2026-12-05)**:
+  - 新手机识别为**一加 15T**（`ro.vendor.oplus.market.name`），型号 `PLZ110`、代号 `OP64DDL1`、USB 序列号 `3B162B005PT00000`，ColorOS 17.0.0.107(CN01) / Android 17 (SDK 37)，内核 `6.12.69-android16-6`（GKI 6.12），平台 `canoe`（骁龙 8 至尊版 Gen 5 / SM8850），槽位 `_a`，安全补丁 2026-09-01，/data 455G 已用 116G、内存约 15 GB
+  - **完全原厂未解锁**：`ro.boot.flash.locked=1`、`ro.boot.verifiedbootstate=green`、`ro.secure=1`、`ro.debuggable=0`、`sys.oem_unlock_allowed` 为空、无 `su`、`/data/adb` 不存在 → 无 Root 无模块无 Zygisk 生态
+  - **待办：深度测试申请审核中，7 天后（约 2026-12-12）才可解锁 Bootloader**；解锁前严禁任何刷机或解锁尝试，解锁后需按 Android 17 (SDK 37) 路线重做 Root（见踩坑速查）
+  - 新机目前仅 USB 直连（`usb:3-6.3`），无 Tailscale Root 通道；`~/.local/bin/adb-autoconnect.sh` 只写死 K60 与平板两个 IP，Root 并部署 tailscaled 守护后需把新机 IP 补进去
+  - **PC 侧 Tailscale 已登出**：`tailscale status` 报 `unexpected state: NoState` 与 `fetch control key ... unexpected EOF`，导致 K60 与一加平板的远程 adb 全部 offline、`adb-autoconnect.service` 空转；K60 本机仍在使用只是未连接，**不是退役**，设备章节保持原样
+
 - **UU 远程黑屏回归修复 (2026-12-03, 已修复并实机验证)**:
   - 现象: 手机 UU 连入本机黑屏；根因是 10-18 老问题回归 —— 11-28 `uu-remote-bin` 0.1.19→0.2.68 升级把当年改过的 unit 覆盖回包版（`WantedBy=default.target` + 写死 `DISPLAY=:0`），linger 下服务早于 niri 登录启动（本次 12:06 启动 < X0 socket 12:09 创建），进程环境缺 `WAYLAND_DISPLAY`，fd 表无任何显示服务器连接，抓屏初始化落空
   - 0.2.68 二进制本身在 niri 正常: `desktop-video-probe` 带 `WAYLAND_DISPLAY` 即成功（wayland:native 1920x1080、libx264 5 帧 IDR 正常），仅去掉该变量即复现 `Wayland initialization failed (-1); requires screencopy...`；nvenc 探针失败自动回落 CPU 编码（cpu=ok）非致命；原生 wayland 引擎在 niri 26.04 实测可用（探针成功），无需 portal 后端
@@ -206,6 +213,15 @@
   - 运维脚本：`~/.local/bin/android-hide-app`（`android-hide-app [-l] [-r] <包名>`），自动维护双路径与 Tricky Store 名单，全静默执行无触摸交互
 - 禁忌红线：严禁刷入第三方 Recovery；严禁跨版本/降级刷机触发 ARB 熔断；严禁使用手机端防误触或手写笔旁路模块（`patch-trackmotion`、`disable-stylus-blocker`）以保护平板原生防误触与手写笔功能
 - 联网拓扑（关键）：Wi-Fi 版无蜂窝，日常靠手机的「通信共享」取网 —— 平板侧 `ovnet1 192.168.250.254/24` + `bt-vnet 192.168.199.1/24`，默认路由经 `bt-vnet` 链路本地网关指向手机（手机侧对应 `bt-vnet 192.168.199.2/24`）；共享链路一断平板立刻整机断网，表现为 tailnet 里先 `offline`（控制面 long-poll 超时）再彻底 ping 不通，而手机自身始终在线
+
+### 一加 15T (PLZ110 / 3B162B005PT00000)
+- 硬件规格：骁龙 8 至尊版 Gen 5 (SM8850 / canoe 平台)，MemTotal 约 15 GB，/data 455G（当前已用 116G）
+- 系统内核：ColorOS 17.0.0.107(CN01) / Android 17 (SDK 37)，内核 `6.12.69-android16-6`（GKI 6.12），槽位 `_a`，安全补丁 2026-09-01，版本号 `B.2a5e7c5-41b0cd-45d7d3`
+- 当前状态：**完全原厂未解锁**（`ro.boot.flash.locked=1` / `verifiedbootstate=green` / `ro.secure=1` / `ro.debuggable=0` / `sys.oem_unlock_allowed` 为空 / 无 `su` / 无 `/data/adb`）
+- 解锁进度：深度测试申请审核中，**约 2026-12-12 后才获得解锁资格**；在此之前不得做任何解锁尝试或刷机动作
+- 接入方式：目前只有 USB（`usb:3-6.3`，序列号 `3B162B005PT00000`）；未 Root 故无 Tailscale 远程 adb 通道
+- 禁忌红线：未解锁期间严禁任何 fastboot 刷写；骁龙 8 至尊版 Gen 5 同享 ARB 硬件熔断风险，禁止降级与第三方 Recovery
+- 待办：解锁后先归档原厂 boot/init_boot 至 `~/刷机/一加15T/原厂备份/` 再修补刷入；按 Android 17 (SDK 37) 路线搭建 Root 生态（Zygisk Next `enforce_denylist=0`、Vector `service.sh` 用 `unshare -m`）；Root 并部署 tailscaled 守护后把新机 IP 补入 `~/.local/bin/adb-autoconnect.sh` 与 `adb-autoconnect.service`
 
 ### 盖世小鸡 启明星2 (GameSir Nova 2 Lite)
 - 识别特征：VID `3537` (Zikway/GameSir)，接收器按手柄平台模式换身份 —— Xbox 平台 `045e:028e`(本机枚举失败)+ 备用 `3537:1098`，Switch 平台 `057E:2009`，PS4 平台 `054c:09cc` DualShock 4

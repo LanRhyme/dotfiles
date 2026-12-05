@@ -66,6 +66,7 @@
 - **多端 ADB 识别与调度规范**: 在多设备并存环境下，AI 代理在执行 adb 指令时应优先通过 `adb devices -l` 识别设备目标：
   - 红米 K60: 识别 `device:mondrian`，对应 Tailscale 远程 `100.127.72.106:5555` 或 USB `ed3fdd92`
   - 一加平板 2 Pro: 识别 `model:OPD2413`，对应 Tailscale 远程 `100.107.36.2:5555` 或 USB `c84b9192`
+  - 一加 15T: 识别 `model:PLZ110`，目前仅有 USB `3B162B005PT00000`（未 Root，无 Tailscale 远程通道）
   - 执行指令时必须显式携带 `-s <序列号>`，严禁在多设备环境下执行无目标的裸 adb 指令
 
 ### 9.2 红米 K60 (mondrian / ed3fdd92) 专属流程
@@ -93,3 +94,14 @@
   - 从对应更新包（payload.bin 提取）或 Root Shell 活动槽位提取新版本官方纯净 `boot` / `init_boot` 底包归档至 `~/刷机/一加平板2Pro/原厂备份/`
   - 替换定制内核时必须使用 raw ARM64 `Image`，通过 `avbtool add_hash_footer` 注入 AVB 2.0 校验尾部（boot 分区尺寸严格设定为 96MB / 100663296 字节）
   - Fastboot 刷入修补后镜像恢复 Root，重启后直接使用 `android-hide-app -l` 校验防检测环境正常继承
+
+### 9.4 一加 15T (PLZ110 / 3B162B005PT00000) 专属规范
+- **系统架构**: ColorOS 17.0.0.107(CN01) / Android 17 (SDK 37)，骁龙 8 至尊版 Gen 5 (SM8850 / canoe 平台)，GKI 6.12 内核（`6.12.69-android16-6`），槽位 `_a`
+- **当前状态**: 完全原厂未解锁（`ro.boot.flash.locked=1`、`ro.boot.verifiedbootstate=green`、`ro.secure=1`、`ro.debuggable=0`、`sys.oem_unlock_allowed` 为空、无 `su`、无 `/data/adb`）
+- **绝对禁忌红线（Hard Block，前置强力阻断）**:
+  - **解锁前严禁任何解锁尝试与刷写**: 深度测试申请审核中，约 2026-12-12 后才获得解锁资格，提前操作无效且有风险
+  - **严禁降级与第三方 Recovery**: 骁龙 8 至尊版 Gen 5 同享硬件级 ARB 熔断风险
+- **解锁后待办**:
+  - 原厂 boot / init_boot 必须先归档至 `~/刷机/一加15T/原厂备份/` 再做任何修补刷入
+  - 按 Android 17 (SDK 37) 路线搭建 Root 生态，Zygisk Next 保持 `enforce_denylist=0`，Vector `service.sh` 统一为 `unshare -m`
+  - Root 并部署 tailscaled 守护后，将新机 Tailscale IP 补入 `~/.local/bin/adb-autoconnect.sh` 与 `adb-autoconnect.service`
