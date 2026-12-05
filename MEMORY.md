@@ -10,8 +10,10 @@
   - 管线在 `~/qnn`；底模 `indigo_kiro_v1.safetensors` 已含 kirostyle 1.0（原底模 `indigo_v10` 已删），本次叠融 卡通FurryKemono 0.8 + 表情包哈气 0.5 → `~/qnn/indigo_kiro_kemono_haqi.safetensors`，两个 LoRA 各 810 模块全命中零跳过
   - 融合脚本 `~/qnn/merge_lora_multi.py` 为自写：sd-scripts 的 `merge_lora.py` 遇 SDXL 双文本编码器会静默跳过 te1/te2；底模 TE2 是 OpenCLIP 命名（`conditioner.embedders.1.model.transformer.resblocks.N.mlp.c_fc` / `c_proj`），必须映射到 kohya 的 `mlp_fc1` / `mlp_fc2`
   - **154p = 154 tokens 上下文**：当前 `export_onnx_sdxl.py` 导出的 UNet 是 `encoder_hidden_states [1,154,2048]`（154 = 2×77 分段，CLIP 仍 77）；`export_onnx_sdxl.py.bak77` 与 `prepare_data_sdxl.py.bak77` 是旧 77 版不要用；磁盘校准数据同为 154（`unet_input_raw_sdxl/0_2.raw` 正好 154×2048×4 字节）
-  - 本次量化改为 `--weight_bitwidth 16`（原走默认 8 位，LoRA 那 0.4–1.3% 的权重改动会被 8 位噪声吃掉），代价是 unet.bin 从 2.67G 涨到约 5G；旧 8 位 v75/v79 已备份到 `~/qnn/backup_kiro_build/`
-  - 校准数据复用 `indigo_kiro_v1` 那一套（188 组，11-20 23:40）未重跑；VAE 未被 LoRA 改动，沿用现有 `vae_*_sdxl/model_quantized.dlc` 重新生成 v79 context binary
+  - 本次量化改为 `--weights_bitwidth 16`（原走默认 8 位，LoRA 那 0.4–1.3% 的权重改动会被 8 位噪声吃掉），代价是 unet.bin 从 2.67G 涨到约 5G；旧 8 位 v75/v79 已备份到 `~/qnn/backup_kiro_build/`
+  - **参数名坑**：是 `--weights_bitwidth`（复数），不是 `--weight_bitwidth`；帮助文档写只支持 4 或 8，实际 16 能跑通（已用 VAE 编码器端到端验证：量化 + HTP context binary 均成功）
+  - w16 会触发 `bias is outside the range of encoding` 警告（8 位日志里从未出现），配 `--adjust_bias_encoding` 后警告归零且 binary 正常生成，UNet 量化已带此参数
+  - 校准数据复用 `indigo_kiro_v1` 那一套（188 组，11-20 23:40）未重跑；VAE 未被 LoRA 改动，仍用 8 位 `vae_*_sdxl/model_quantized.dlc` 重新生成 v79 context binary
   - **8 Elite Gen 5 (SM8850) = HTP v81 / soc_model 87，本地 QNN SDK 2.28 最高只支持 v79**；v79 二进制在 8e5 上实测可跑，只是用不到 v81 新特性；要出 v81 得换 QNN SDK 2.39 级别（需高通账号下载）
   - 转换 venv 的 torch 锁 CPU 版（`pyproject.toml`），出图必须另建 CUDA 环境；CPU 冒烟 512px 4 步约 65 秒一张，两张图正常出图、触发词生效、无触发词未被污染
   - 转换脚本 `~/qnn/convert_kemono_haqi.sh`，日志 `~/qnn/convert_kemono_haqi.log`，产物 `~/qnn/pad/indigo_kiro_kemono_haqi_154p_v79.zip`
