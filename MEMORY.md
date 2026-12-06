@@ -16,8 +16,9 @@
   - 校准数据复用 `indigo_kiro_v1` 那一套（188 组，11-20 23:40）未重跑；VAE 未被 LoRA 改动，仍用 8 位 `vae_*_sdxl/model_quantized.dlc` 重新生成 v79 context binary
   - **8 Elite Gen 5 (SM8850) = HTP v81 / soc_model 87，本地 QNN SDK 2.28 最高只支持 v79**；v79 二进制在 8e5 上实测可跑，只是用不到 v81 新特性；要出 v81 得换 QNN SDK 2.39 级别（需高通账号下载）
   - 转换 venv 的 torch 锁 CPU 版（`pyproject.toml`），出图必须另建 CUDA 环境；CPU 冒烟 512px 4 步约 65 秒一张，两张图正常出图、触发词生效、无触发词未被污染
-  - 旧 8 位 v75/v79 unet.bin 已备份到 `~/qnn/backup_kiro_build/`；转换脚本 `~/qnn/convert_kemono_haqi*.sh`（分段 part1–part5），产物 `~/qnn/pad/indigo_kiro_kemono_haqi_154p_v79.zip`
-  - **当前状态（2026-12-06 上午）：转换已暂停，等用户空闲后再跑**。前三阶段产物都在（`unet_sdxl/model.onnx` + `model.dlc` + `weights.pb`、`output/v79` 里的 clip MNN 与 tokenizer），只差量化 → context binary → 打包；重跑入口 `~/qnn/convert_kemono_haqi_part5.sh`（8 位权重 + 63 组校准列表 `input_list_unet_sdxl_fast.txt`，约 1.5 小时）；用户明确要求跑完不要自动关机
+  - **成品已交付（2026-12-06 18:39）**：`~/qnn/pad/indigo_kiro_kemono_haqi_154p_v79.zip`（3.5G）与解包目录 `~/qnn/pad/pkg_kemono_haqi/`，13 项文件清单与 `pkg154` 一致（去掉损坏的 `154.patch`）：unet.bin 2.49G（v79）、vae_encoder/decoder.bin、clip.mnn + clip_2.mnn(.weight)、pos_emb(_2).bin、token_emb(_2).bin、tokenizer.json、SDXL 标记；配置为 8 位权重 + 16 位激活 + per-channel + 63 组校准（`input_list_unet_sdxl_fast.txt`）
+  - 转换脚本 `~/qnn/convert_kemono_haqi*.sh`（分段 part1–part5）；旧 8 位 kiro 版 v75/v79 unet.bin 备份在 `~/qnn/backup_kiro_build/`
+  - **待办**：设备上实测出图；如需最保险版本可按 188 组校准重跑一版对比；本次遗留环境变更需用户确认 —— `earlyoom` 处于 inactive、`/swapfile` 16G 与 `/swapfile2` 32G 为临时新增（磁盘只剩 28G）、`unet_sdxl/model_quantized_w16.dlc` 4.9G 为不可用产物可删
 
 - **换新机 · 一加 15T 接入 + PC 侧 Tailscale 登出待修 (2026-12-05)**:
   - 新手机识别为**一加 15T**（`ro.vendor.oplus.market.name`），型号 `PLZ110`、代号 `OP64DDL1`、USB 序列号 `3B162B005PT00000`，ColorOS 17.0.0.107(CN01) / Android 17 (SDK 37)，内核 `6.12.69-android16-6`（GKI 6.12），平台 `canoe`（骁龙 8 至尊版 Gen 5 / SM8850），槽位 `_a`，安全补丁 2026-09-01，/data 455G 已用 116G、内存约 15 GB
