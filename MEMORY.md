@@ -6,6 +6,14 @@
 
 ## 最近动态
 
+- **2v2 足球排位赛混合架构项目 Phase 0/1 管线落地 (2026-12-07)**:
+  - 项目路径 `~/Projects/meow-soccer-2v2`，已初始化 Git 仓库与 Python 3.12 `.venv`（`numpy`），官方 `kit/` 已通过 `build.py --init` 编译就绪；同时全局安装 `google-colab-cli`（v0.8.1，OAuth 已授权 `lanrhyme.qwq@gmail.com`，注意 `colab upload` 单次传大文件易超时，已改用 `~1.3 MB` 源码+回放压缩包秒传并在云端解析）
+  - **Phase 0 精确物理底座**：`src/features.hpp`（90 维特征，`build/libfeat.so` 供 Python 位级对齐）、`src/physics_skills.hpp`（精确 `exact_tau` / `steer_in_steps`、`dt_ko=8` 开球狙击、`65` 步长球轨迹与 2 阶前瞻、防乌龙、反驻扎物理破笼与 `Game::step` 6–8 步前瞻）及 `src/bot_phase0.cpp`，实测 `--preflight` 全过、`vs baseline` 4 局 `9:3 / 9:2 / 4:4 / 4:4`（`p99=0.32ms`，`0` 故障）
+  - **Phase 1 云端 BC + Value 预训练与 BMP `int8` AVX2 导出**：抓取 Top-10 对局 22 场解析为 `data/bc_dataset.npz`（3,164 序列 × 64 步，202,420 有效帧）；在 Colab Tesla T4 上训完 177,198 参数 `HybridActorCritic`（`Enc(90→160)→GRU(128)→ResMLP(192)`，40 轮 `val=0.4463`，峰值显存 `39.7 MB`），并拉回 `checkpoints/bc_v1.{pt,npz}` 与 `parity_ref.npz`
+  - **导出与校验**：`train/export_bmp.py` 用 3 字节 BMP 区间 `U+3400..U+B3FF`（15 bits/字符，零 GCC 警告）打包 `dist/player_v1.cpp`（146,618 字符 / 339,668 字节），C++ `int8` AVX2 与 PyTorch `fp32` 对齐 `CosSim >= 0.999915`、`--preflight` 全过（`p99=0.42–0.46ms`，`0` 故障）
+  - **摸底版纯物理 Bot (`dist/bot_probe.cpp`)**：单文件 32.9 KB 零堆分配物理搜索 + 85 步 2 阶前瞻 + `dt_ko=8` 开球狙击 + 8-bit `MSG` 传球协同 + 防乌龙/防驻扎破笼，通过 `--preflight`（`1:0`/`4:0`，本地 `p99=0.37–0.42ms`，`0` 故障）；1200 步对局 `vs baseline` `6W-0D-0L`（52:19）、`vs midfield` `2W-2D-2L`（35:35）、`vs bot_phase0` `2W-1D-1L`（29:27）、`vs sparring` `1W-1D-4L`（44:50），待导出 `MEOW_TOKEN` 试打/提交上线测天梯分
+  - **待办（Phase 2）**：冷启动 BC 版 `player_v1.cpp` 因 `nn_act` 与 `2.5 * vo.value` 权重过大暂弱于 `bot_phase0.cpp`（`p99=0.39–0.42ms`，对 `baseline` `6:15~8:12`），下一步需开启本地 `SoccerEnv` PFSP 自博弈 MAPPO + TBPTT（启用 `mate_msg` 通信并退火价值权重）与 C++ CMA-ES 调参后再上线冲击前排
+
 - **SDXL → QNN 转换 · 融合 kirostyle + FurryKemono + 哈气 (2026-12-06)**:
   - 管线在 `~/qnn`；底模 `indigo_kiro_v1.safetensors` 已含 kirostyle 1.0（原底模 `indigo_v10` 已删），本次叠融 卡通FurryKemono 0.8 + 表情包哈气 0.5 → `~/qnn/indigo_kiro_kemono_haqi.safetensors`，两个 LoRA 各 810 模块全命中零跳过
   - 融合脚本 `~/qnn/merge_lora_multi.py` 为自写：sd-scripts 的 `merge_lora.py` 遇 SDXL 双文本编码器会静默跳过 te1/te2；底模 TE2 是 OpenCLIP 命名（`conditioner.embedders.1.model.transformer.resblocks.N.mlp.c_fc` / `c_proj`），必须映射到 kohya 的 `mlp_fc1` / `mlp_fc2`
