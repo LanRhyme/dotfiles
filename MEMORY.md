@@ -9,16 +9,17 @@
 - **SDXL → QNN 转换 · 融合 kirostyle + FurryKemono + 哈气 (2026-12-06)**:
   - 管线在 `~/qnn`；底模 `indigo_kiro_v1.safetensors` 已含 kirostyle 1.0（原底模 `indigo_v10` 已删），本次叠融 卡通FurryKemono 0.8 + 表情包哈气 0.5 → `~/qnn/indigo_kiro_kemono_haqi.safetensors`，两个 LoRA 各 810 模块全命中零跳过
   - 融合脚本 `~/qnn/merge_lora_multi.py` 为自写：sd-scripts 的 `merge_lora.py` 遇 SDXL 双文本编码器会静默跳过 te1/te2；底模 TE2 是 OpenCLIP 命名（`conditioner.embedders.1.model.transformer.resblocks.N.mlp.c_fc` / `c_proj`），必须映射到 kohya 的 `mlp_fc1` / `mlp_fc2`
-  - **154p = 154 tokens 上下文**：当前 `export_onnx_sdxl.py` 导出的 UNet 是 `encoder_hidden_states [1,154,2048]`（154 = 2×77 分段，CLIP 仍 77）；`export_onnx_sdxl.py.bak77` 与 `prepare_data_sdxl.py.bak77` 是旧 77 版不要用；磁盘校准数据同为 154（`unet_input_raw_sdxl/0_2.raw` 正好 154×2048×4 字节）
-  - **w16 权重位宽在 UNet 上走不通（重要结论）**：参数名是 `--weights_bitwidth`（复数，不是 `--weight_bitwidth`）；帮助文档写只支持 4 或 8，实际 VAE 编码器端到端能跑通（量化 34.9M → 69M DLC，HTP binary 111M 也成功）；但 UNet 的 w16 DLC（5.2G）生成 context binary 时报 `graph_prepare.cc: couldn't insert overall len` → `Graph Finalize failure`，只写出 944M 就中断，疑似二进制超出序列化长度上限（8 位版 2.67G 正常）→ **SDK 2.28 下 UNet 权重位宽上限就是 8 位**，w16 DLC 留作 `unet_sdxl/model_quantized_w16.dlc` 备用
-  - w16 会触发 `bias is outside the range of encoding` 警告（8 位日志从未出现），配 `--adjust_bias_encoding` 后警告归零；8 位路线不需要该参数，最终成品走 8 位 + 16 位激活 + per-channel（与历代成品一致）
-  - **earlyoom 会杀长任务**：本机 `earlyoom -r 3600 -n` 未带 `-s`，只看可用内存不看 swap，重任务（w16 的 context binary 生成）会被 SIGTERM 掉；跑长转换前先 `systemctl stop earlyoom`，本次另加 `/swapfile` 16G 与 `/swapfile2` 32G（btrfs 建 swapfile 需 `chattr +C` 后用 `dd` 填充）
-  - 校准数据复用 `indigo_kiro_v1` 那一套（188 组，11-20 23:40）未重跑；VAE 未被 LoRA 改动，仍用 8 位 `vae_*_sdxl/model_quantized.dlc` 重新生成 v79 context binary
+  - **消费端是 LocalDream（`io.github.xororz.localdream`）**：`contextLength()` 按提示词长度决定喂 77 还是 154（≤75 token 用 77 且**不应用补丁**，更长才 154 + 补丁）→ **`unet.bin` 必须是 77 上下文，154 靠 `154.patch` 现场长大**（App 用 `ZSTD_decompress_usingDict` 以 unet.bin 为字典解压 patch）。2026-12-06 那版把 UNet 原生导成 154 且没带 patch，短提示词直接喂 77 → 出噪声图，已作废
+  - **正确的导出脚本是 77 版**：`export_onnx_sdxl_77.py`（由 `.bak77` 复制而来，与当前 `export_onnx_sdxl.py` 只差第 319 行 154 vs 77）；磁盘上的 `export_onnx_sdxl.py` 仍是 154 版，**给 LocalDream 用会再次踩坑**；校准要用 `input_list_unet_sdxl_77.txt` + `unet_input_raw_sdxl_77/`（从 154 数据截取前 77 token 得到）
+  - **`154.patch` 的正确做法**：用 77 版 `unet.bin` 当字典压缩 154 版 binary（等价 `zstd --patch-from`），App 解压后即得 154 binary；系统 zstd 1.6.0 拒绝 >2GB 文件，必须用 Python `zstandard`（`DICT_TYPE_RAWCONTENT` + `stream_writer(size=...)` 保证 frame content size 已知），生成后校验解压 md5
+  - **w16 权重位宽在 UNet 上走不通**：参数名是 `--weights_bitwidth`（复数）；VAE 上端到端能跑通，但 UNet 的 w16 DLC（5.2G）生成 context binary 时报 `couldn't insert overall len` → `Graph Finalize failure` → **SDK 2.28 下 UNet 权重位宽上限 8 位**
+  - **converter 必须设 TMPDIR**：`qairt-converter` 会把 10G 外部权重 dump 到 `/tmp`，而 `/tmp` 是 16G tmpfs，写满即 `No space left on device`；续跑脚本里 `export TMPDIR=$HOME/tmp/qnn-tmpdir`
+  - **earlyoom 会杀长任务**：本机 `earlyoom -r 3600 -n` 未带 `-s`，只看可用内存不看 swap；跑长转换前 `systemctl stop earlyoom`，本次另加 `/swapfile` 16G 与 `/swapfile2` 32G（btrfs 需 `chattr +C` 后 `dd` 填充）
   - **8 Elite Gen 5 (SM8850) = HTP v81 / soc_model 87，本地 QNN SDK 2.28 最高只支持 v79**；v79 二进制在 8e5 上实测可跑，只是用不到 v81 新特性；要出 v81 得换 QNN SDK 2.39 级别（需高通账号下载）
   - 转换 venv 的 torch 锁 CPU 版（`pyproject.toml`），出图必须另建 CUDA 环境；CPU 冒烟 512px 4 步约 65 秒一张，两张图正常出图、触发词生效、无触发词未被污染
-  - **成品已交付（2026-12-06 18:39）**：`~/qnn/pad/indigo_kiro_kemono_haqi_154p_v79.zip`（3.5G）与解包目录 `~/qnn/pad/pkg_kemono_haqi/`，13 项文件清单与 `pkg154` 一致（去掉损坏的 `154.patch`）：unet.bin 2.49G（v79）、vae_encoder/decoder.bin、clip.mnn + clip_2.mnn(.weight)、pos_emb(_2).bin、token_emb(_2).bin、tokenizer.json、SDXL 标记；配置为 8 位权重 + 16 位激活 + per-channel + 63 组校准（`input_list_unet_sdxl_fast.txt`）
-  - 转换脚本 `~/qnn/convert_kemono_haqi*.sh`（分段 part1–part5）；旧 8 位 kiro 版 v75/v79 unet.bin 备份在 `~/qnn/backup_kiro_build/`
-  - **待办**：设备上实测出图；如需最保险版本可按 188 组校准重跑一版对比；本次遗留环境变更需用户确认 —— `earlyoom` 处于 inactive、`/swapfile` 16G 与 `/swapfile2` 32G 为临时新增（磁盘只剩 28G）、`unet_sdxl/model_quantized_w16.dlc` 4.9G 为不可用产物可删
+  - **成品（2026-12-07 09:24）**：`~/qnn/pad/indigo_kiro_kemono_haqi_154p_v79.zip`（5.5G）与 `~/qnn/pad/pkg_kemono_haqi/`，14 个文件：unet.bin 2.66G（77 上下文 v79）、154.patch 2.17G、vae_encoder/decoder.bin、clip.mnn + clip_2.mnn(.weight)、pos_emb(_2).bin、token_emb(_2).bin、tokenizer.json、SDXL 与 npucustom 标记；配置 8 位权重 + 16 位激活 + per-channel + 全量 188 组 77 校准
+  - 转换脚本 `~/qnn/convert_kemono_haqi*.sh`（part1–part7）；154 binary 备份 `~/qnn/pad/unet_154_v79.bin`；旧 kiro 版 8 位 v75/v79 在 `~/qnn/backup_kiro_build/`
+  - **待办**：15T 未连接，需把 zip 推到 `/sdcard/Download/` 再在 LocalDream 里导入实测；遗留环境变更 —— `earlyoom` 仍 inactive、`/swapfile` 与 `/swapfile2` 为临时新增、`~/qnn/pad/154_from_pad.patch`（2G 损坏文件）与 `pkg154` / `indigo_kiro_154p.zip`（旧包）可删
 
 - **换新机 · 一加 15T 接入 + PC 侧 Tailscale 登出待修 (2026-12-05)**:
   - 新手机识别为**一加 15T**（`ro.vendor.oplus.market.name`），型号 `PLZ110`、代号 `OP64DDL1`、USB 序列号 `3B162B005PT00000`，ColorOS 17.0.0.107(CN01) / Android 17 (SDK 37)，内核 `6.12.69-android16-6`（GKI 6.12），平台 `canoe`（骁龙 8 至尊版 Gen 5 / SM8850），槽位 `_a`，安全补丁 2026-09-01，/data 455G 已用 116G、内存约 15 GB
