@@ -14,6 +14,14 @@
   - **Phase 2 PFSP 自博弈 MAPPO（2026-12-08）**：Colab T4 `POST /tun/m/assign` 三次超时后切回本机 i5-12450H（8 线程 `torch==2.15.0+cpu`）；修好 `train/model.py` 动作/`MSG` 对数概率解耦、`train/mappo_pfsp.py` `tanh` Critic 4x 奖励缩放、禁用 AMP fp16 与 PFSP `bc_v1` 锚点保留；12 分钟完成 257 updates（零 NaN，评估分 `-3.930 -> -1.730`）
   - **Phase 2 导出与基准测试 (`dist/player_v2.cpp`)**：`148,977` 字符 / `342,027` 字节，无警告静态过编，PyTorch/C++ 对齐 `CosSim >= 0.999954`，`--preflight` 通过（`0` 故障，`p99=0.077ms`）；1200 步 6 局换边均负：`vs baseline` `4:84`、`vs midfield` `5:94`、`vs sparring` `4:100`、`vs bot_probe` `4:83`（因 `bc_v1` 无搜索热启较弱、`ent_coef=0.008` 拉高持续方差且连续 PPO 仅 12 分钟），按准则未提交线上，仍保留 `bot_probe.cpp` 在役
   - **待办（下一步选择）**：路线 1（RL 加速）：用 `SoccerEnv.expert('sparring')` 做在线 DAgger 热启 + 收紧熵/方差调度再跑长程 PFSP；路线 2（物理搜索升级 `bot_probe_v2`）：利用线上 `p99=0.41ms / 10ms` 充足 CPU 余量做深搜、贴墙压制与协同传射冲击天梯前排
+  - **2026-12-08 夜间冲榜（已覆盖上面的旧状态）**：现役版本换成 `dist/bot_v11.cpp`（`v_b06e73b6e2c6`），线上 **937.3 分 / #147**（起点 394.9 / #177）；`bot_probe` / `bot_v5` / `bot_v10` 均已被替换
+  - 今晚上线三次，全部是「定位结构性漏口 + 一条条件规则」：v5 开球第一脚确定性化（留出 0.606→0.817）、v9 追球手不跟太深（→0.737）、v10 最后一人纪律（→0.783）、v11 修掉 v10 的谓词 bug（`pl[0]` 是自己，IDX=1 进程反向）+ 加推演搜索（→**0.916**）
+  - **否决**：v6 运行时推演（输在叶子/对手代理保真度）、v7 开球开局库（现有开球已全局最优，解表样本内 +0.176 样本外仅 +0.014）、v8 反驻扎进攻（线上打不过天梯第 5 名弱陪练）
+  - **过拟合纪律**：11 个冻结对手只做留出评测，永不调参；交替座位（座位偏差 +0.127）；400 局/臂；调参涨而留出不涨即拒绝
+  - **回滚备胎**：`dist/bot_v12_fixonly.cpp`（只修 bug 不开搜索，留出 0.9055，累计 CPU ≤150 ms，比 v11 便宜约 17 倍）
+  - **dsh 用法**：`dsh --profile headless --patch ~/.dsh/profiles/web/cordis.patch.yml --patch ~/tmp/dsh-cred.yml --approval-policy never "任务"`（前者提供 `opencode-go` 路由并把模型设为 `deepseek-v4.1-flash`，后者启用 headless 下被禁用的 `credentials` 插件）；老大要求只用 dsv4.1f
+  - 完整作战日志 `~/tmp/soccer-opt/NIGHT-LOG.md`，各版本报告在同目录 `01`–`14`
+  - 距前十门槛 2002.4 仍差约 1065 分，**前十未达成**
 
 - **SDXL → QNN 转换 · 融合 kirostyle + FurryKemono + 哈气 (2026-12-06)**:
   - 管线在 `~/qnn`；底模 `indigo_kiro_v1.safetensors` 已含 kirostyle 1.0（原底模 `indigo_v10` 已删），本次叠融 卡通FurryKemono 0.8 + 表情包哈气 0.5 → `~/qnn/indigo_kiro_kemono_haqi.safetensors`，两个 LoRA 各 810 模块全命中零跳过
