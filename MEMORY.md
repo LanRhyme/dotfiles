@@ -6,6 +6,11 @@
 
 ## 最近动态
 
+- **一加平板 2 Pro 升级 ColorOS 17 并恢复 Root (2026-12-09)**:
+  - **包获取**：之前平板端 `pm disable` 停用了 `com.oplus.ota`、`com.oplus.romupdate`、`com.oplus.cota`、`com.oplus.upgradeguide`（已恢复启用）；官方正式通道对 `16.0.9.400` 仅推 `16.0.10.600`，通过 `roms.danielspringer.at/api/ota.php?model=OPD2413` 查得最新尝鲜全量包 `OPD2413_17.0.0.103(CN01)`（`OPD2413_11.F.33_2330_202611050127`，8568078658 字节，MD5 `e08a8f50a437f32f57a027c8d87969d3`），携带 `userId: oplus-ota|16001011` 从 OPPO CDN 直链拉取并校验通过，断网 + 清「软件更新」数据解锁「本地安装」后完成升级（活动槽位切至 `_b`）
+  - **Root 恢复**：提取新版原厂 `boot.img`（96MB）与 `init_boot.img`（8MB）归档至 `~/刷机/一加平板2Pro/原厂备份/17.0.0.103/`；ColorOS 17 原厂内核仍为 `6.6.118-android15-8`；使用 `KowSU Pro v3.3.0-99` (`libksud.so`) 在 LKM 模式（`--kmi android15-6.6`）修补 `init_boot.img`，并用 `avbtool` 重建 8MB 合法 AVB 2.0 Hash Footer 产出 `~/刷机/一加平板2Pro/镜像准备/kowsu_init_boot_17.img`；通过 `adb reboot fastboot` 进入 `fastbootd` 刷入 `init_boot_b` 成功恢复 Root（保留原厂 `boot_b` 内核，暂未刷定制内核，故暂无 SuSFS）
+  - **核验与待办**：`znctl status`（`android_sdk=37`, `enforce_denylist=0`, `KernelSU 35700`）、`ksud feature list`（`su_compat`/`kernel_umount`/`adb_root`/`selinux_hide`/`avc_spoof` 全开）、`android-hide-app -s c84b9192 -l`（`com.tencent.tmgp.dfm` 正常继承）、`zygisk_vector/service.sh` 已修正为 `unshare -m`、`service.d/*.sh` 执行位完好；`zygisk_vector`、`material_you_for_coloros`、`google_pixel_fonts` 保持 `disable` 暂关待逐一验兼容，确认系统稳定后可清理 `~/tmp/ota-dl/OPD2413_17.0.0.103_CN01.zip` 与平板 `/sdcard/Download/OPD2413_17.0.0.103_CN01.zip`（合计 ~16GB）
+
 - **2v2 足球排位赛混合架构项目 Phase 0/1/2 进展与线上摸底 (2026-12-08)**:
   - 项目路径 `~/Projects/meow-soccer-2v2`，已初始化 Git 仓库与 Python 3.12 `.venv`（`numpy` + `torch==2.15.0+cpu`），官方 `kit/` 已通过 `build.py --init` 编译就绪；同时全局安装 `google-colab-cli`（v0.8.1，OAuth 已授权 `lanrhyme.qwq@gmail.com`）
   - **Phase 0 精确物理底座**：`src/features.hpp`（90 维特征，`build/libfeat.so` 已加 OpenMP 供 Python 位级对齐）、`src/physics_skills.hpp`（精确 `exact_tau` / `steer_in_steps`、`dt_ko=8` 开球狙击、`65` 步长球轨迹与 2 阶前瞻、防乌龙、反驻扎破笼、新增 `solve_best_shot`）及 `src/bot_phase0.cpp`
@@ -234,9 +239,9 @@
 
 ### 一加平板2 Pro (OPD2413 / c84b9192)
 - 硬件规格：骁龙 8 至尊版 (SM8750P / sun 平台)，Wi-Fi 版开发者选项 OEM 解锁后 Fastboot 物理音量键确认秒解
-- 系统内核：ColorOS 16 (Android 16 / SDK 36)，SpiderDroid GKI 6.6.118 (sun 定制)，KowSU Pro v3.3.0 (35700-2 / UAPI=2) + 内核内置 SuSFS 2.3.0
-- 原厂备份：位于 `~/刷机/一加平板2Pro/原厂备份/`（`stock_boot.img` 96MB、`stock_init_boot.img` 8MB）
-- 模块链：YABP、Zygisk Next (匿名内存)、Vector (API 102)、Tricky Store + TS Enhancer Extreme、HMA-OSS Zygisk (JamesDSP 因 Android 16 AIDL 架构不兼容已移除)
+- 系统内核：ColorOS 17 (`OPD2413_17.0.0.103(CN01)` / Android 17 / SDK 37，槽位 `_b`)，原厂 GKI 内核 `6.6.118-android15-8-gc4127a25dcf3-ab15863337-4k`，KowSU Pro v3.3.0-99 (`35700` / UAPI=2) LKM 模式修补 `init_boot_b`（`kowsu_init_boot_17.img`，暂未刷 SuSFS 定制内核）
+- 原厂备份：位于 `~/刷机/一加平板2Pro/原厂备份/`（ColorOS 16：`stock_boot.img` 96MB、`stock_init_boot.img` 8MB；ColorOS 17：`17.0.0.103/boot.img` 96MB、`17.0.0.103/init_boot.img` 8MB）
+- 模块链：YABP、Zygisk Next 1.5.0 (匿名内存, `enforce_denylist=0`)、Tricky Store v1.4.1 + TS Enhancer Extreme v1.0.0、HMA-OSS Zygisk oss-166、magic_mount_rs、nanomeow-rootd；`zygisk_vector` (v2.2, `service.sh` 已改为 `unshare -m`)、`material_you_for_coloros`、`google_pixel_fonts` 升 ColorOS 17 前已标停待兼容验证 (JamesDSP 因 Android 16 AIDL 架构不兼容已移除)
 - 激活 Xposed：LuckyTool v1.3.4、CorePatch v4.9、fuckbiliads、InxLocker（已启用并绑定 android/0，配套 InstallerX Revived 锁定默认安装器）
 - 游戏防检测 (三角洲行动 com.tencent.tmgp.dfm)：
   - 内核层：KernelSU `kernel_umount`、`selinux_hide`、`avc_spoof` 特性全开并持久化保存
