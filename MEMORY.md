@@ -374,6 +374,7 @@
 - **CodeBuddy IDE**：AUR 包 `codebuddy-ide-cn 4.12.0.37847260-1`，腾讯云代码助手独立桌面客户端，命令 `codebuddy-ide-cn`
 - **WorkBuddy**：Electron 44 架构，`~/.workbuddy/app/gpu-crash-info.json` 软链接至 `/dev/null` 切断 GPU 降级死锁；`electron44-flags.conf` 配置 Ozone Wayland 原生 GPU 合成
 - **OnlyOffice**：cachyos 官方源 `onlyoffice-bin`
+- **Discord**：官方仓库包 `discord 1:1.0.173-1`（2026-12-10 装）；Arch 包只带 bootstrap，首次启动才从 Discord 官方服务器下载完整客户端到 `~/.config/discord/app-1.0.173/`（约 120M，窗口标题先 `Discord Setup` 下载进度、完成后才变 `Discord` 登录页）；Electron 44 默认起原生 Wayland（`--ozone-platform=wayland`，niri 下 `app_id=discord`）；可选依赖 libpulse / libappindicator-gtk3 / xdg-utils 均已装；未做莫兰迪注入（Electron 无配置级配色入口，要改只能走 BetterDiscord 类注入）；装包前刷新了 pacman 库，系统自 11-28 起积压 291 个待更新包仍未 `-Syu`
 - **Hyprland**：`hyprland 0.56.2-1` + `hyprexpo`（Super+Z 概览，Alt+Tab 窗口切换）；莫兰迪配色经 `write_hyprland` 注入
 - **mark-shot**：AUR `mark-shot 0.1.49-1`（`/usr/bin/mark-shot`），快捷键 `Mod+Print`；系统 FFmpeg soname 升级时需重新源码构建
 
