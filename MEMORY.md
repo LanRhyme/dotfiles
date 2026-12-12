@@ -6,6 +6,21 @@
 
 ## 最近动态
 
+- **一加 15T 跑通 Shizuku+ 与 Dhizuku 设 DO 的卡点 (2026-12-12)**:
+  - **系统现状**：15T 已 OTA 到 `PLZ110_17.0.1.200(CN01)`（旧记 17.0.0.107 已过时），仍原厂未解锁，`ro.build.version.sdk=37`
+  - **Shizuku+ 启动成功**：`af.shizuku.plus.api`（Shizuku+ 13.7.0.r3511，源自 thedjchi/Shizuku 分支）的服务器 `shizuku_plus_server` 已以 shell uid 常驻（pid 13511），logcat 标签 `ShizukuPlus:BinderSender` 可见各 App 取 binder，管理器本体 `u0_a514`
+  - **启动手法**：先单独跑 `adb tcpip 5555`，**等 adbd 重启完**再单独跑 `adb shell LD_LIBRARY_PATH=<apk>/lib/arm64 <apk>/lib/arm64/libshizuku.so`（可加 `--tcp`）；**严禁 `adb tcpip 5555 && adb shell …` 串行**，adbd 重启会撕掉 USB transport，后者必报 `error: closed`（截图第一条报错的真因，不是 Shizuku 缺陷）
+  - `--tcp` 仅配置 adbd 的 TCP 模式（读 `service.adb.tcp.port` / `persist.adb.tcp.port`）；shell 无权写 `persist.*`，故重启后 5555 不自留，需 PC 重跑 `adb tcpip 5555` 或用 App 的无线调试配对（无 Wi-Fi 不可用）
+  - **Dhizuku 2.13.1 设 DO 两道闸**：① `several users`：ColorOS 预建 5 个 `android.os.usertype.profile.CLONE` 空壳用户 995~999（里面只有 gms/webview 等系统包），已用 `pm remove-user` 清掉，注意该命令会先回 `Error: couldn't remove user id` 再异步生效，必须轮询 `pm list users` 确认；② `some accounts`：AOSP adb 分支要求 `hasIncompatibleAccountsOnAnyUser()==false`，本机 6 个账户（Google/淘宝/GitHub/小红书/QQ邮箱/Twitter）都没带 `FEATURE_DEVICE_OR_PROFILE_OWNER_ALLOWED`
+  - **走过的弯路**：单独 `settings put secure user_setup_complete 0` 无效（DPM 的 `updateUserSetupCompleteAndPaired` 一旦置真就单向锁定、忽略回写）；冻结 6 个账户 App 后**不重启**直接试 `dpm` 仍报 `some accounts`（DPM 的 `mHasIncompatibleAccounts` 是缓存，冻结不触发重算），社区口径「冻结+重启」本机未再验，因为已找到更干净的方案；`cmd account` 只有 instant-service 子命令，adb 无删账户 CLI
+  - **最终解法（2026-12-12 20:20 完成，未删账户、未冻结）**：用 DPM 隐藏 binder 方法 `forceUpdateUserSetupComplete(int userId)` 把 `mUserSetupComplete` 缓存刷成 false，于是 `checkDeviceOwnerProvisioningPreConditionLocked` 里 `hasUserSetupCompleted()` 为假，用户数与账户两道检查整段跳过；该方法要求 `MANAGE_PROFILE_AND_DEVICE_OWNERS`，`com.android.shell` 恰好 `granted=true`；必须配合 `settings put secure user_setup_complete 0` 一起用（光改设置不生效）
+  - **可复用工具**：`~/tmp/dpmbridge/src/com/shift/research/SetupStateBridge.java`（纯反射：`ServiceManager.getService("device_policy")` + `IDevicePolicyManager$Stub.asInterface` + `getMethod("forceUpdateUserSetupComplete", Integer.TYPE)`），用 `~/Android/Sdk/build-tools/36.1.0/d8 --min-api 31` 出 dex 推至 `/data/local/tmp/dpm_bridge.dex`；执行 `CLASSPATH=/data/local/tmp/dpm_bridge.dex app_process /system/bin com.shift.research.SetupStateBridge force-update 0`，**第二个参数是 userId 不是布尔值**（本喵误传 1 在 device_policy 里留了条 user 1 的脏数据，无实际用户、无影响）
+  - **实跑序列**：`settings put secure user_setup_complete 0` → force-update 0 → `dpm set-device-owner com.rosan.dhizuku/.server.DhizukuDAReceiver` → 立刻 `settings put secure user_setup_complete 1` → force-update 0 还原；结果 `User 0: admin=com.rosan.dhizuku/.server.DhizukuDAReceiver,DeviceOwner`、`provisioningState=3`，`device_provisioned=1` 与 `user_setup_complete=1` 均已复原
+  - **DO 副作用**：设 DO 时系统自动加 `no_add_private_profile` / `no_add_managed_profile` / `no_add_clone_profile` 三条用户限制（应用分身、新建用户、工作资料会被拦，免 Root 解不掉）；Dhizuku 进程 `u0_a522` 存活、provider `com.rosan.dhizuku.server.provider` 注册正常，PackageManager 甚至拒绝 suspend 它
+  - **待办**：重启后验 Dhizuku DO 是否随开机可用（ColorOS 省电可能杀进程，必要时给 Dhizuku 加后台白名单）；若要恢复应用分身需解锁 root 后清 `no_add_clone_profile`
+  - **旁注**：Shizuku+ 自带 Dhizuku Mode（`DhizukuProvider` 给授权 App 代理 DO binder）与 `dhizuku_compat.apk`，但仍依赖 Shizuku 存活，解决不了重启后无 Wi-Fi；APK 内 `assets/knowledgebase/` 是作者文档（wireless_debugging_setup / terminal_rish_setup），拉包副本在 `~/tmp/shizuku-apk/`
+  - **副作用**：清掉 5 个 MultiApp 克隆档后 ColorOS 应用分身暂无预建档（真要用时会重建），若 DO 已设成功则无影响
+
 - **桌面自动化 skill 落地 (2026-12-12)**:
   - 新增跨 agent 共享 skill `~/.agents/skills/niri-desktop`（`SKILL.md` + `scripts/desk.py`、`uinput_mouse.py`、`x11_probe.c`；DSH / opencode / WorkBuddy 的 skills 目录均为指向它的软链），并在 `~/AGENTS.md` 增第 10 节写明强规则；AGENTS.md 与 MEMORY.md 均走 chezmoi 源文件再 apply，skill 目录不进 chezmoi（与 grill-me 一致）
   - **实测能力**: niri 26.04 广告 `zwlr_virtual_pointer_manager_v1 v2`、`zwp_virtual_keyboard_manager_v1 v1`、`zwlr_screencopy_manager_v1 v3`；`/dev/uinput` 为 666 且用户在 `input` 组，造虚拟鼠标可行（C 探针创建/销毁已验证）；XTEST（libXtst 1.2.6，走 XWayland `:0`）与 uinput 的 motion/click 均用自建靶子窗口 `scripts/x11_probe.c` 端到端验证通过（靶子收到 `BUTTON 1`），uinput 需 `UI_DEV_CREATE` 后等 250ms、销毁前留 350ms，否则末批事件被丢
@@ -267,7 +282,8 @@
 
 ### 一加 15T (PLZ110 / 3B162B005PT00000)
 - 硬件规格：骁龙 8 至尊版 Gen 5 (SM8850 / canoe 平台)，MemTotal 约 15 GB，/data 455G（当前已用 116G）
-- 系统内核：ColorOS 17.0.0.107(CN01) / Android 17 (SDK 37)，内核 `6.12.69-android16-6`（GKI 6.12），槽位 `_a`，安全补丁 2026-09-01，版本号 `B.2a5e7c5-41b0cd-45d7d3`
+- 系统内核：ColorOS 17.0.1.200(CN01) / Android 17 (SDK 37)，内核 `6.12.69-android16-6`（GKI 6.12），槽位 `_a`，安全补丁 2026-09-01，构建 `PLZ110_17.0.1.200(CN01)`
+- 免 Root 权限链：Shizuku+ `af.shizuku.plus.api` 13.7.0.r3511 服务器 `shizuku_plus_server` 已跑通；Dhizuku 2.13.1 已设为 Device Owner（2026-12-12，未删账户，方法与副作用见最近动态）
 - 当前状态：**完全原厂未解锁**（`ro.boot.flash.locked=1` / `verifiedbootstate=green` / `ro.secure=1` / `ro.debuggable=0` / `sys.oem_unlock_allowed` 为空 / 无 `su` / 无 `/data/adb`）
 - 解锁进度：深度测试申请审核中，**约 2026-12-12 后才获得解锁资格**；在此之前不得做任何解锁尝试或刷机动作
 - 接入方式：目前只有 USB（`usb:3-6.3`，序列号 `3B162B005PT00000`）；未 Root 故无 Tailscale 远程 adb 通道
