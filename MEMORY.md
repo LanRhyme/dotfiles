@@ -6,6 +6,13 @@
 
 ## 最近动态
 
+- **节奏医生帧数骤降根治 (2026-12-12)**:
+  - **决定性修复**：Steam 774181 `Rhythm Doctor`（Unity 6.0.3 原生 Linux 版）开局帧数极低，Steam 启动选项加 **`-force-vulkan`** 后彻底恢复；根因是 Unity 6 在 Linux 默认落 OpenGL Core（`Player.log` 里 `kGfxThreadingModeClientWorkerNativeJobs is not supported on OpenGL Core`，丢掉新渲染线程模型），改 Vulkan 后正常；该 build 的 `strings UnityPlayer.so` 含 `force-vulkan` 与 `vkCreateInstance`，参数有效；Vulkan 下 Unity 仍把设备 0 选为核显（`deviceType=1 Intel ADL GT2`），未跨 GPU 拷贝
+  - **首轮误判（留作判据）**：先怀疑 niri 全局规则的 `opacity 0.98` + `blur true`，实测核显 `gt_act_freq_mhz` 全程趴在 300MHz 最低档 → 帧不是 GPU 卡的，模糊并非元凶；但仍确认它是真漏项（见下）
+  - **niri 漏项（已修）**：原生 Linux 移植的窗口类就是产品名本身（xwayland-satellite 日志 `wm_class: Some("Rhythm Doctor")`），旧豁免名单只有 `steam_app_.*` / `pbz[.]exe` / `OLGame.*` / `Outlast.*`，节奏医生整窗落进全局模糊；已在 `~/.config/niri/config.kdl` 全局规则加 `exclude app-id="Rhythm Doctor"`、游戏规则加同名 `match`，实测窗口 `tile=[1920,1080] win=[1920,1080] off=[0,0]` 为 1:1 全屏
+  - **t87lightd 白烧一核（已修）**：键盘重新枚举后老 evdev fd 在 `select()` 里永久可读、`read` 抛错只 `continue` → 纯忙等 100% 单核（累计 CPU 23h55m/24h 开机时长）；`KeyReader._run` 改为读到空/报错即摘除并关闭该 fd、fds 全空则重新扫节点，重启后降到 ~5%
+  - **待观察**：niri `frame_clock` 每天约 4.1 万条 `got a 2+ early VBlank`（今日 ERROR 计数里仅此一类），暂未定位，与 eDP-1 的 VRR 相关嫌疑，不影响游戏帧数
+
 - **一加平板 2 Pro 升级 ColorOS 17 并恢复 Root (2026-12-09)**:
   - **包获取**：之前平板端 `pm disable` 停用了 `com.oplus.ota`、`com.oplus.romupdate`、`com.oplus.cota`、`com.oplus.upgradeguide`（已恢复启用）；官方正式通道对 `16.0.9.400` 仅推 `16.0.10.600`，通过 `roms.danielspringer.at/api/ota.php?model=OPD2413` 查得最新尝鲜全量包 `OPD2413_17.0.0.103(CN01)`（`OPD2413_11.F.33_2330_202611050127`，8568078658 字节，MD5 `e08a8f50a437f32f57a027c8d87969d3`），携带 `userId: oplus-ota|16001011` 从 OPPO CDN 直链拉取并校验通过，断网 + 清「软件更新」数据解锁「本地安装」后完成升级（活动槽位切至 `_b`）
   - **Root 恢复**：提取新版原厂 `boot.img`（96MB）与 `init_boot.img`（8MB）归档至 `~/刷机/一加平板2Pro/原厂备份/17.0.0.103/`；ColorOS 17 原厂内核仍为 `6.6.118-android15-8`；使用 `KowSU Pro v3.3.0-99` (`libksud.so`) 在 LKM 模式（`--kmi android15-6.6`）修补 `init_boot.img`，并用 `avbtool` 重建 8MB 合法 AVB 2.0 Hash Footer 产出 `~/刷机/一加平板2Pro/镜像准备/kowsu_init_boot_17.img`；通过 `adb reboot fastboot` 进入 `fastbootd` 刷入 `init_boot_b` 成功恢复 Root（保留原厂 `boot_b` 内核，暂未刷定制内核，故暂无 SuSFS）
@@ -403,6 +410,9 @@
 - **Tailscale 卡死不可自愈**：开机后就掉线先 `nc -z 127.0.0.1 7890` 查代理在不在（FlClash 自启已配，但代理本身没连上时 tailscaled 完全出不去，日志为 `proxyconnect ... connection refused`）；确认代理正常后判据是本机在 `tailscale status` 里显示 offline 且 `journalctl -u tailscaled` 里 `controlhttp: failed dialing` 持续出现（≥6 次/3 分钟），处理一律 `tailscale down && tailscale up`（operator 权限即可，不需要 root）；不要因此删 `proxy.conf`，直连 TLS 是被切断的；根因是 Tailscale 受限 DNS 解析器拒绝 IP 字面量代理地址
 - **布尔判定的 jq 陷阱**：`jq '.X // true'` 在 `.X` 为 `false` 时会返回 `true`（`//` 把 false 当空值），判布尔一律直接取 `.X` 再与字符串 `"false"` 比较
 - **Steam 游戏掉帧三件套**：先 `nvidia-smi --query-compute-apps` 看游戏进程有没有图形上下文，再 `grep -c -i nvidia /proc/<pid>/maps` 判断到底跑在哪块 GPU（原生 Linux 移植版窗口类不是 `steam_app_*`，是 exe 名本身），`journalctl --user | grep xwayland-satellite` 能直接打出窗口类；最后核对 niri 全局规则有没有把游戏窗口圈进 blur（规则先匹配先生效，必须 `exclude`），Proton/DXVK 会把 DISCRETE_GPU 排到最前，切 Proton 往往同时解决独显与中文
+- **Unity 游戏 Linux 帧数低先试 `-force-vulkan`**：Unity 6 在 Linux 默认落 OpenGL Core，丢 `kGfxThreadingModeClientWorkerNativeJobs`，连 2D 游戏都能卡成幻灯片；判据 `Player.log` 里 `Renderer: Mesa ...` + `GLES: 0` 即走 GL，加启动选项后日志应出现 `[Vulkan init]` 且 `Renderer` 变为 Vulkan 设备；改前先 `strings UnityPlayer.so | grep force-vulkan` 确认该 build 支持
+- **判断到底是不是 GPU 瓶颈（不装 intel-gpu-tools）**：`/sys/class/drm/card1-eDP-1/device/gt_act_freq_mhz` 是核显实际频率，满帧渲染必然离开 300MHz 最低档；**全程钉在 300MHz 就说明 GPU 闲着**，别再往画质 / 模糊 / 合成器方向查，转去看游戏单线程占用与 present 等待；出帧率可用进程每秒 `voluntary_ctxt_switches` 增量粗估（每帧阻塞等 present 一次）
+- **`pgrep -f` 抓 Steam 游戏进程要锚定路径**：`pgrep -f "steamapps/common/<游戏>/<游戏>"` 会先命中 Steam 的 `reaper` 壳进程（cmdline 里带整条路径、CPU 恒为 0），测出来全是 0 就是踩了它；改用 `pgrep -f "^/home/lanrhyme/.local/share/Steam/steamapps/common/<游戏>/<游戏>"` 锚定行首
 - **第三方汉化补丁跑法**：用 `bwrap --unshare-net` 加独立 `WINEPREFIX` 关笼子，只 bind 游戏目录其余全只读，汉化器多数会自动完成；Steam「验证游戏文件完整性」是通用回滚手段，自动更新也会把汉化冲掉；手工把 exe 挂进游戏目录会在卸载后留下 0 字节同名文件
 - **Wayland 合成器掉帧与鼠标卡顿排查**：先 `niri msg outputs` 确认刷新率与 VRR，再 `nvidia-smi` 看有没有不该出现的图形上下文；判据用「鼠标静止 vs `ydotool mousemove` 高频注入移动」两种状态下 niri 的 CPU 与 `/proc/<niri>/fdinfo/*` 里 `drm-engine-render` 的增量，移动时翻倍即帧预算已满；常见放大器是全屏透明 layer 面按固定间隔整屏重绘、全窗口 `blur true` 与 `opacity` < 1
 - **网络（FlClash fake-ip 间歇性 TLS 失败）**：curl/git/gh 可用 `--resolve` 直连真实 IP（github.com=20.205.243.166, api.github.com=20.205.243.168, uploads.github.com=20.205.243.161）+ `http.version=HTTP/1.1`；AUR 遇网络超时改下载 snapshot tarball 手动 makepkg；TUN 静默掉线时在 FlClash 界面开关一次网卡重启
