@@ -1059,24 +1059,49 @@ class KeyReader:
     def node(self):
         return ",".join(self.nodes) if self.nodes else None
 
-    def _run(self):
-        import select
-        import struct
+    def _open_all(self):
         fds = []
-        for ev in self.nodes:
+        for ev in list(self.nodes):
             try:
                 fds.append(os.open(ev, os.O_RDONLY | os.O_NONBLOCK))
             except OSError:
                 pass
-        if not fds:
-            return
+        return fds
+
+    def _run(self):
+        import select
+        import struct
+        fds = self._open_all()
         try:
             while not self._stop:
-                r, _, _ = select.select(fds, [], [], 0.2)
+                if not fds:
+                    # 键盘重新枚举后老节点全失效，重新找一遍，否则按键监听永久哑掉
+                    time.sleep(1.0)
+                    found = find_keyboard_events()
+                    if found:
+                        self.nodes = found
+                    fds = self._open_all()
+                    continue
+                try:
+                    r, _, _ = select.select(fds, [], [], 0.2)
+                except (OSError, ValueError):
+                    time.sleep(0.2)
+                    continue
                 for fd in r:
                     try:
                         data = os.read(fd, 24 * 64)
                     except OSError:
+                        data = b""
+                    if not data:
+                        # 设备消失后 select 会永远把这个 fd 报成可读，不摘掉就是 100% 忙等吃满一核
+                        try:
+                            fds.remove(fd)
+                        except ValueError:
+                            pass
+                        try:
+                            os.close(fd)
+                        except OSError:
+                            pass
                         continue
                     now = time.time()
                     for off in range(0, len(data) - 23, 24):
