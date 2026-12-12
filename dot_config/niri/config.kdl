@@ -37,6 +37,8 @@ window-rule {
 	exclude app-id="pbz[.]exe"
 	exclude app-id="OLGame.*"
 	exclude app-id=".*[Oo]utlast.*"
+	// Rhythm Doctor 原生 Linux 版, WM_CLASS 就是 "Rhythm Doctor" (不是 steam_app_*), 漏了就会被整屏模糊套住
+	exclude app-id="Rhythm Doctor"
 	opacity 0.98
 	draw-border-with-background false
 	background-effect {
@@ -120,6 +122,8 @@ window-rule {
 	match app-id="^OLGame[.].*"
 	match app-id="^Outlast[.].*"
 	match app-id="^Outlast.*"
+	// Rhythm Doctor: Unity 原生移植, 窗口类就是产品名本身
+	match app-id="Rhythm Doctor"
 	opacity 1.0
 	geometry-corner-radius 0
 	clip-to-geometry false
