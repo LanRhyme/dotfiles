@@ -108,7 +108,7 @@
 
 ## 10. 桌面自动化（niri / Wayland）
 
-- **专用 skill**: `niri-desktop`，脚本在 `~/.dsh/skills/niri-desktop/scripts/`，动手前先跑 `desk.py verify` 体检
+- **专用 skill**: `niri-desktop`，本体在 `~/.agents/skills/niri-desktop`（跨 agent 共享位置），DSH 经 `~/.dsh/skills/niri-desktop` 软链读取，脚本在 `scripts/`，动手前先跑 `desk.py verify` 体检
 - **能力通道**:
   - 截图: `grim`（wlr-screencopy，静默无授权窗）
   - 窗口: `niri msg`（IPC，列窗口/聚焦/跨工作区搬窗口）
