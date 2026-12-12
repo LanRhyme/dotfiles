@@ -105,3 +105,20 @@
   - 原厂 boot / init_boot 必须先归档至 `~/刷机/一加15T/原厂备份/` 再做任何修补刷入
   - 按 Android 17 (SDK 37) 路线搭建 Root 生态，Zygisk Next 保持 `enforce_denylist=0`，Vector `service.sh` 统一为 `unshare -m`
   - Root 并部署 tailscaled 守护后，将新机 Tailscale IP 补入 `~/.local/bin/adb-autoconnect.sh` 与 `adb-autoconnect.service`
+
+## 10. 桌面自动化（niri / Wayland）
+
+- **专用 skill**: `niri-desktop`，脚本在 `~/.dsh/skills/niri-desktop/scripts/`，动手前先跑 `desk.py verify` 体检
+- **能力通道**:
+  - 截图: `grim`（wlr-screencopy，静默无授权窗）
+  - 窗口: `niri msg`（IPC，列窗口/聚焦/跨工作区搬窗口）
+  - 键盘: `wtype`（zwp_virtual_keyboard，事件打到当前焦点）
+  - 鼠标: XTEST（仅 XWayland 客户端，绝对坐标）/ uinput（全平台，相对位移）/ `zwlr_virtual_pointer_manager_v1` v2（本机已广告，暂无 CLI）
+- **强制规则**:
+  - 任何键鼠注入前必须断言焦点（`desk.py` 内置守卫），焦点不符立即中止，绝不盲打
+  - 未经用户明确同意不得移动光标或点击真实窗口，鼠标验证只准打自起的靶子（`scripts/x11_probe.c`）或空工作区
+  - 优先键盘路径，坐标不可断言，快捷键 + 窗口标题校验可断言
+  - 截图前把目标窗口搬到专用工作区，避免把用户的聊天/密钥/隐私拍进产物
+  - 收工必须恢复现场（工作区、窗口位置、光标位置）
+- **环境事实**: niri 26.04 / eDP-1 1920x1080@144 / XWayland `:0` 由 xwayland-satellite 托管（IDEA 等 X11 客户端走这条）/ `/dev/uinput` 为 `crw-rw-rw-` 且用户在 `input` 组，任何同用户进程都能造虚拟鼠标，属安全口子，待收紧到 `660 root:input`
+- **踩坑速查**: IDEA 2026.3 的 Escape 改为发给 shell（回编辑器焦点用 `Shift+Escape`）/ `Alt+F12` 是聚焦-隐藏切换而非单纯显隐 / niri JSON 的 `workspace_id` 是 id 不是 idx / `pkill -f` 会匹配到自己命令行

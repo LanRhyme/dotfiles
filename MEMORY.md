@@ -6,6 +6,13 @@
 
 ## 最近动态
 
+- **桌面自动化 skill 落地 (2026-12-12)**:
+  - 新增 `~/.dsh/skills/niri-desktop`（`SKILL.md` + `scripts/desk.py`、`uinput_mouse.py`、`x11_probe.c`），并在 `~/AGENTS.md` 增第 10 节写明强规则；AGENTS.md 与 MEMORY.md 均走 chezmoi 源文件再 apply，skill 目录不进 chezmoi（与 grill-me 一致）
+  - **实测能力**: niri 26.04 广告 `zwlr_virtual_pointer_manager_v1 v2`、`zwp_virtual_keyboard_manager_v1 v1`、`zwlr_screencopy_manager_v1 v3`；`/dev/uinput` 为 666 且用户在 `input` 组，造虚拟鼠标可行（C 探针创建/销毁已验证）；XTEST（libXtst 1.2.6，走 XWayland `:0`）motion 注入实测移动光标成功，XQueryPointer 读数一致，button 事件未做端到端验证（用 `scripts/x11_probe.c` 靶子可自检）
+  - **命令行记忆**: `desk.py verify|state|windows|focus|focus-ws|move-ws|shot|type|key|click|mouse-move|cursor|xwin`，全部带焦点守卫，`type`/`key`/`click` 必须给 `--app`
+  - **踩坑**: IDEA 2026.3 把 Escape 改成发给 shell（回编辑器焦点改 `Shift+Escape`）/ `Alt+F12` 是聚焦-隐藏切换不是单纯显隐 / 编辑器字号 24pt 一屏 23 行且长行被裁 / niri JSON 的 `workspace_id` 是 id 不是 idx / `pkill -f` 会连自己一起杀
+  - **待办**: `/dev/uinput` 收紧到 `660 root:input`（udev 规则 60-uinput.rules），需用户 sudo 执行
+
 - **节奏医生帧数骤降根治 (2026-12-12)**:
   - **决定性修复**：Steam 774181 `Rhythm Doctor`（Unity 6.0.3 原生 Linux 版）开局帧数极低，Steam 启动选项加 **`-force-vulkan`** 后彻底恢复；根因是 Unity 6 在 Linux 默认落 OpenGL Core（`Player.log` 里 `kGfxThreadingModeClientWorkerNativeJobs is not supported on OpenGL Core`，丢掉新渲染线程模型），改 Vulkan 后正常；该 build 的 `strings UnityPlayer.so` 含 `force-vulkan` 与 `vkCreateInstance`，参数有效；Vulkan 下 Unity 仍把设备 0 选为核显（`deviceType=1 Intel ADL GT2`），未跨 GPU 拷贝
   - **首轮误判（留作判据）**：先怀疑 niri 全局规则的 `opacity 0.98` + `blur true`，实测核显 `gt_act_freq_mhz` 全程趴在 300MHz 最低档 → 帧不是 GPU 卡的，模糊并非元凶；但仍确认它是真漏项（见下）
