@@ -8,3 +8,12 @@ dot_config/opencode/executable_opencode.json
 dot_config/.env
 dot_config/opencode/executable_opencode.json
 sync.log
+
+# 本地隐私文件：只保留在工作树，不纳入公开版本控制
+MEMORY.md
+MEMORY-archive.md
+MEMORY-archive-2026.md
+AGENTS.md
+dot_config/obs-studio/user.ini
+dot_config/private_gpu-screen-recorder/restore_token
+dot_config/private_kando_backup/private_session/
