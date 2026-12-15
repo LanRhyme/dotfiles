@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=DeepSeek Harness
+Exec=env __NV_PRIME_RENDER_OFFLOAD=1 __VK_LAYER_NV_optimus=NVIDIA_only __GLX_VENDOR_LIBRARY_NAME=nvidia /opt/deepseek-harness-desktop/deepseek-harness --ozone-platform=x11 %U
+Terminal=false
+Type=Application
+Icon=deepseek-harness
+StartupWMClass=deepseek-harness
+Comment=Electron desktop shell for a bundled dsh runtime and external plugins
+MimeType=x-scheme-handler/dsh;
+Categories=Development;
