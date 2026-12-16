@@ -2613,10 +2613,103 @@ $shadowColor = rgba({mantle_hex}70)
     with open(colors_file, "w", encoding="utf-8") as f:
         f.write(content)
 
+def write_caelestia_backdrop(palette, root):
+    """Tint only the cached overview backdrop with the live wallpaper palette."""
+    target = root / "modules/background/Background.qml"
+    if not target.exists():
+        return
+    source = target.read_text()
+    anchor = "                    transparentBorder: false\n                }"
+    if source.count(anchor) != 1 or "id: overviewBackdrop" not in source:
+        raise ValueError("Unexpected overview layout, leaving Background.qml unchanged")
+    role = "primary" if palette.get("primary") else "onSurface"
+    overlay = """
+                Rectangle {
+                    id: overviewThemeTint
+                    anchors.fill: parent
+                    readonly property real brightness: Colours.getLuminance(Colours.palette.m3surface)
+                    color: Qt.tint(Colours.palette.m3surface, Qt.alpha(Colours.palette.m3ROLE, 0.16 + 0.06 * brightness))
+                    opacity: 0.34 - 0.10 * brightness
+                }""".replace("m3ROLE", "m3" + role)
+    start = source.index(anchor) + len(anchor)
+    end = start
+    if "id: overviewThemeTint" in source:
+        if not source[start:].startswith("\n                Rectangle {\n                    id: overviewThemeTint"):
+            raise ValueError("Unexpected tint block")
+        close = "\n                }"
+        end = source.index(close, start) + len(close)
+    result = source[:start] + overlay + source[end:]
+    if result != source:
+        target.write_text(result)
+
+
+def apply_caelestia_palette(values, palette, colors):
+    for key, colour in colors.items():
+        name = re.sub(r"_([a-z])", lambda m: m[1].upper(), key)
+        if name in values and isinstance(colour, str) and re.fullmatch("#[0-9a-fA-F]{6}", colour):
+            values[name] = colour[1:]
+    for name, key in {"background": "base", "surface": "base", "onSurface": "text",
+                      "onBackground": "text", "outline": "overlay1", "surfaceContainerLowest": "mantle",
+                      "surfaceVariant": "surface0", "onSurfaceVariant": "subtext0"}.items():
+        values[name] = palette[key].lstrip("#")
+
+
+def write_caelestia_selection(selection):
+    """List previews or atomically apply one installed palette to the shell only."""
+    from caelestia.utils.scheme import (Scheme, get_scheme_names, get_scheme_flavours,
+        get_scheme_modes, scheme_variants, read_colours_from_file, scheme_path)
+    from caelestia.utils.material import get_colours_for_image
+    current = json.loads(scheme_path.read_text())
+    options = []
+    failures = []
+    for name in sorted(get_scheme_names()):
+        for flavour in sorted(get_scheme_flavours(name)):
+            for mode in get_scheme_modes(name, flavour):
+                variants = scheme_variants if name == "dynamic" else [current["variant"]]
+                for variant in variants:
+                    key = [name, flavour, mode, variant]
+                    if selection and key != selection:
+                        continue
+                    item = Scheme(dict(name=name, flavour=flavour, mode=mode, variant=variant, colours={}))
+                    try:
+                        if name == "dynamic":
+                            values = get_colours_for_image(scheme=item)
+                            if mode == "dark":
+                                colors = {re.sub(r"(?<!^)([A-Z])", r"_\1", k).lower(): "#" + v.lstrip("#")
+                                          for k, v in values.items()}
+                                apply_caelestia_palette(values, generate_palette(colors), colors)
+                        else:
+                            values = read_colours_from_file(item.get_colours_path())
+                        swatches = ["#" + values[k].lstrip("#") for k in
+                                    ("surface", "onSurface", "primary", "secondary", "tertiary")]
+                    except (OSError, ValueError, KeyError) as exc:
+                        if selection:
+                            raise
+                        failures.append(str(exc))
+                        continue
+                    if selection:
+                        Scheme(dict(name=name, flavour=flavour, mode=mode, variant=variant, colours=values)).save()
+                        return
+                    options.append(dict(key=key, colors=swatches))
+    if selection:
+        raise ValueError("Scheme no longer available")
+    print(json.dumps(dict(current=[current[k] for k in ("name", "flavour", "mode", "variant")],
+                          options=options, skipped=len(failures))))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--wallpaper", help="Path to current wallpaper for limine sync")
+    parser.add_argument("--caelestia-catalog", action="store_true")
+    parser.add_argument("--caelestia-apply", nargs=4)
+    parser.add_argument("--caelestia-backdrop", action="store_true")
     args = parser.parse_args()
+    if args.caelestia_catalog or args.caelestia_apply:
+        return write_caelestia_selection(args.caelestia_apply)
+    if args.caelestia_backdrop:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        return write_caelestia_backdrop(json.loads(scheme.read_text())["colours"],
+                                        Path.home() / ".local/opt/caelestia-niri/run")
 
     if not NOCTALIA_COLORS.exists():
         print(f"Error: {NOCTALIA_COLORS} not found")

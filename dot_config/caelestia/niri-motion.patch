@@ -1,0 +1,359 @@
+diff -ur base/modules/background/Background.qml after/modules/background/Background.qml
+--- base/modules/background/Background.qml	2026-12-16 20:08:31.060424934 +0800
++++ after/modules/background/Background.qml	2026-12-16 20:47:33.505155282 +0800
+@@ -1,6 +1,7 @@
+ pragma ComponentBehavior: Bound
+ 
+ import QtQuick
++import Qt5Compat.GraphicalEffects as Fx
+ import Quickshell
+ import Quickshell.Wayland
+ import Caelestia.Config
+@@ -28,6 +29,59 @@
+         anchors.left: true
+         anchors.right: true
+ 
++        // niri puts just this surface behind the row of workspaces.
++        readonly property StyledWindow overviewLayer: StyledWindow {
++            id: backdrop
++            name: "overview-backdrop"
++            screen: win.modelData
++            WlrLayershell.layer: WlrLayer.Background
++            WlrLayershell.exclusionMode: ExclusionMode.Ignore
++            anchors.top: true
++            anchors.bottom: true
++            anchors.left: true
++            anchors.right: true
++            mask: Region {}
++            visible: win.contentItem.Config.background.wallpaperEnabled
++            surfaceFormat.opaque: false
++
++            Item {
++                id: overviewBackdrop
++                width: Math.max(1, Math.round(parent.width / 4))
++                height: Math.max(1, Math.round(parent.height / 4))
++                transform: Scale {
++                    xScale: backdrop.width / overviewBackdrop.width
++                    yScale: backdrop.height / overviewBackdrop.height
++                }
++                visible: still.status === Image.Ready
++                Image {
++                    id: still
++                    anchors.fill: parent
++                    visible: false
++                    asynchronous: true
++                    sourceSize: Qt.size(overviewBackdrop.width, overviewBackdrop.height)
++                    fillMode: Image.PreserveAspectCrop
++                    source: Wallpapers.actualCurrent && !/\.(mp4|webm|mkv|mov)$/i.test(Wallpapers.actualCurrent)
++                        ? Qt.resolvedUrl(Wallpapers.actualCurrent) : ""
++                }
++                Fx.GaussianBlur {
++                    anchors.fill: parent
++                    source: still
++                    radius: 24
++                    samples: 49
++                    deviation: 8.0
++                    cached: true
++                    transparentBorder: false
++                }
++                Rectangle {
++                    id: overviewThemeTint
++                    anchors.fill: parent
++                    readonly property real brightness: Colours.getLuminance(Colours.palette.m3surface)
++                    color: Qt.tint(Colours.palette.m3surface, Qt.alpha(Colours.palette.m3primary, 0.16 + 0.06 * brightness))
++                    opacity: 0.34 - 0.10 * brightness
++                }
++            }
++        }
++
+         ShellState.ComponentRef {
+             screen: win.screen
+             slot: "background"
+diff -ur base/modules/nexus/pages/wallandstyle/ColourSelect.qml after/modules/nexus/pages/wallandstyle/ColourSelect.qml
+--- base/modules/nexus/pages/wallandstyle/ColourSelect.qml	2026-12-16 20:47:02.184864935 +0800
++++ after/modules/nexus/pages/wallandstyle/ColourSelect.qml	2026-12-16 20:49:28.794978934 +0800
+@@ -1,8 +1,13 @@
++pragma ComponentBehavior: Bound
++
+ import QtQuick
+ import QtQuick.Layouts
++import Quickshell
++import Quickshell.Io
+ import Caelestia.Config
+ import Caelestia.I18n
+ import qs.components
++import qs.components.controls
+ import qs.services
+ import qs.modules.nexus.common
+ 
+@@ -11,38 +16,241 @@
+ 
+     title: Tr.tr("Colours")
+     isSubPage: true
++    readonly property var tool: ["python", "-B", Quickshell.env("HOME") + "/.config/noctalia/morandi-gen.py"]
++    readonly property var names: ({tonalspot:"柔和", vibrant:"鲜明", expressive:"表现力", fidelity:"原色", fruitsalad:"果彩", monochrome:"单色", neutral:"中性", rainbow:"彩虹", content:"贴近壁纸"})
++    property var options: []
++    property var selected: null
++    property string activeKey: ""
++    property string message: ""
++    property bool hard: false
++    readonly property string mode: selected?.key[2] ?? "dark"
++    readonly property bool applied: !!selected && selected.key.join("/") === activeKey
++    readonly property bool busy: reader.running || writer.running
++    readonly property var dynamicItems: options.filter(o => o.key[0] === "dynamic" && o.key[1] === (hard ? "hard" : "default") && o.key[2] === mode)
++    readonly property var presets: options.filter(o => o.key[0] !== "dynamic" && o.key[2] === mode)
++
++    function label(o): string {
++        if (!o) return ""
++        const [name, flavour, , variant] = o.key
++        if (name === "dynamic") return (names[variant] ?? variant) + (flavour === "hard" ? " · 高对比" : "")
++        return name[0].toUpperCase() + name.slice(1) + (flavour === "default" ? "" : " · " + flavour)
++    }
++
++    function choose(o): void {
++        if (!o || busy) return
++        if (o.key[0] === "dynamic") hard = o.key[1] === "hard"
++        selected = o
++        if (flickable.contentY > 80) flickable.contentY = -flickable.topMargin
++    }
++
++    function changeMode(next): void {
++        if (!selected || next === mode) return
++        const k = selected.key
++        const matches = options.filter(o => o.key[2] === next)
++        choose(matches.find(o => o.key[0] === k[0] && o.key[1] === k[1] && o.key[3] === k[3])
++               ?? matches.find(o => o.key[0] === k[0])
++               ?? matches.find(o => o.key[0] === "dynamic" && o.key[3] === k[3])
++               ?? matches[0])
++    }
++
++    property Process reader: Process {
++        command: root.tool.concat(["--caelestia-catalog"])
++        running: true
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const data = JSON.parse(text)
++                    root.activeKey = data.current.join("/")
++                    root.hard = data.current[0] === "dynamic" && data.current[1] === "hard"
++                    root.options = data.options
++                    root.selected = data.options.find(o => o.key.join("/") === root.activeKey) ?? data.options[0] ?? null
++                    root.message = data.skipped ? "部分配色不可用，请检查壁纸后刷新" : ""
++                } catch (e) {
++                    root.message = "无法读取配色，请刷新重试"
++                }
++            }
++        }
++    }
++    property Process writer: Process {
++        onExited: code => {
++            if (code === 0) {
++                root.activeKey = root.selected.key.join("/")
++                root.message = ""
++            } else root.message = "应用失败，请刷新后重试"
++        }
++    }
++
++    readonly property Component swatchCard: Component {
++        Rectangle {
++            id: card
++            required property var modelData
++            readonly property bool picked: root.selected?.key.join("/") === modelData.key.join("/")
++            Layout.fillWidth: true
++            Layout.preferredWidth: 1
++            implicitHeight: 76
++            radius: 16
++            color: picked ? Colours.palette.m3secondaryContainer : Colours.palette.m3surfaceContainerHigh
++            border.width: picked ? 2 : 0
++            border.color: Colours.palette.m3primary
++            ColumnLayout {
++                anchors.fill: parent
++                anchors.margins: 10
++                spacing: 4
++                RowLayout {
++                    Layout.fillWidth: true
++                    spacing: 4
++                    Repeater {
++                        model: card.modelData.colors.slice(2)
++                        delegate: Rectangle {
++                            required property string modelData
++                            Layout.fillWidth: true
++                            implicitHeight: 23
++                            radius: 12
++                            color: modelData
++                        }
++                    }
++                    MaterialIcon {
++                        visible: card.picked
++                        text: "check_circle"
++                        color: Colours.palette.m3primary
++                        fontStyle: Tokens.font.icon.medium
++                    }
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: root.label(card.modelData)
++                    font: Tokens.font.body.small
++                    color: card.picked ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++                    elide: Text.ElideRight
++                    horizontalAlignment: Text.AlignHCenter
++                }
++            }
++            StateLayer {
++                radius: card.radius
++                disabled: root.busy
++                onClicked: root.choose(card.modelData)
++            }
++        }
++    }
+ 
+-    Item {
++    ColumnLayout {
+         anchors.horizontalCenter: parent.horizontalCenter
+-        implicitHeight: {
+-            const f = parent.parent as Flickable;
+-            return f.height - f.topMargin - f.bottomMargin;
+-        }
+-
+-        ColumnLayout {
+-            anchors.centerIn: parent
+-            spacing: Tokens.padding.extraSmall
+-
+-            MaterialIcon {
+-                Layout.alignment: Qt.AlignHCenter
+-                text: "handyman"
+-                color: Colours.palette.m3outlineVariant
+-                fontStyle: Tokens.font.icon.extraLarge
+-            }
+-
+-            StyledText {
+-                Layout.alignment: Qt.AlignHCenter
+-                text: Tr.tr("Page under construction")
+-                color: Colours.palette.m3outlineVariant
+-                font: Tokens.font.title.large
+-            }
+-
+-            StyledText {
+-                Layout.alignment: Qt.AlignHCenter
+-                text: Tr.tr("This page will be available in a future update.")
+-                color: Colours.palette.m3outlineVariant
+-                font: Tokens.font.body.large
++        anchors.top: parent.top
++        width: root.cappedWidth
++        spacing: Tokens.spacing.small
++
++        RowLayout {
++            Layout.fillWidth: true
++            Repeater {
++                model: ["dark", "light"]
++                delegate: IconTextButton {
++                    required property string modelData
++                    Layout.fillWidth: true
++                    isRound: true
++                    isToggle: true
++                    onClicked: { root.changeMode(modelData); internalChecked = checked }
++                    checked: root.mode === modelData
++                    disabled: root.busy || !root.selected
++                    icon: modelData === "dark" ? "dark_mode" : "light_mode"
++                    text: modelData === "dark" ? "深色" : "浅色"
++                }
++            }
++            IconTextButton {
++                isRound: true
++                icon: "refresh"
++                text: "刷新"
++                disabled: root.busy
++                onClicked: root.reader.running = true
++            }
++        }
++        Rectangle {
++            id: preview
++            readonly property var colors: root.selected?.colors ?? [Colours.palette.m3surface, Colours.palette.m3onSurface, Colours.palette.m3primary, Colours.palette.m3secondary, Colours.palette.m3tertiary]
++            Layout.fillWidth: true
++            implicitHeight: 100
++            radius: 22
++            color: colors[0]
++            border.color: Colours.palette.m3outlineVariant
++            RowLayout {
++                anchors.fill: parent
++                anchors.margins: 16
++                ColumnLayout {
++                    Layout.fillWidth: true
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: root.reader.running ? "正在提取配色…" : root.label(root.selected)
++                        color: preview.colors[1]
++                        font: Tokens.font.title.large
++                        elide: Text.ElideRight
++                    }
++                    Row {
++                        spacing: 5
++                        Repeater {
++                            model: preview.colors.slice(2)
++                            delegate: Rectangle {
++                                required property var modelData
++                                width: 26
++                                height: 20
++                                radius: 10
++                                color: modelData
++                            }
++                        }
++                        StyledText {
++                            text: String(preview.colors[2]).toUpperCase()
++                            color: preview.colors[1]
++                            font: Tokens.font.body.small
++                        }
++                    }
++                }
++                IconTextButton {
++                    isRound: true
++                    disabled: root.busy || !root.selected || root.applied
++                    icon: root.applied ? "done" : "palette"
++                    text: root.writer.running ? "应用中…" : root.applied ? "已应用" : "应用"
++                    onClicked: {
++                        root.writer.command = root.tool.concat(["--caelestia-apply"], root.selected.key)
++                        root.writer.running = true
++                    }
++                }
+             }
+         }
++        StyledText {
++            Layout.fillWidth: true
++            visible: !!root.message
++            text: root.message
++            color: Colours.palette.m3error
++            wrapMode: Text.Wrap
++        }
++        SectionHeader { text: "壁纸取色" }
++        ToggleRow {
++            first: true
++            text: "智能取色"
++            subtext: "更换壁纸时自动选择深浅模式和取色风格"
++            checked: GlobalConfig.services.smartScheme
++            onToggled: GlobalConfig.services.smartScheme = checked
++        }
++        ToggleRow {
++            last: true
++            text: "加深底色"
++            subtext: "仅影响壁纸取色，点击应用后生效"
++            checked: root.hard
++            enabled: !root.busy
++            onToggled: {
++                root.hard = checked
++                if (root.selected?.key[0] === "dynamic")
++                    root.choose(root.dynamicItems.find(o => o.key[3] === root.selected.key[3]))
++            }
++        }
++        GridLayout {
++            Layout.fillWidth: true
++            columns: root.cappedWidth >= 510 ? 3 : 2
++            Repeater { model: root.dynamicItems; delegate: root.swatchCard }
++        }
++        SectionHeader { text: "预设 · " + (root.mode === "dark" ? "深色" : "浅色") }
++        GridLayout {
++            Layout.fillWidth: true
++            columns: root.cappedWidth >= 510 ? 3 : 2
++            Repeater { model: root.presets; delegate: root.swatchCard }
++        }
+     }
+ }

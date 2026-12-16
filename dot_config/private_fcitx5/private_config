@@ -5,27 +5,26 @@ EnumerateWithTriggerKeys=True
 EnumerateForwardKeys=
 # 向后切换输入法
 EnumerateBackwardKeys=
+EnumerateGroupForwardKeys=
+AltTriggerKeys=
 # 轮换输入法时跳过第一个输入法
 EnumerateSkipFirst=False
 # 触发修饰键快捷键的时限 (毫秒)
 ModifierOnlyKeyTimeout=250
 
 [Hotkey/TriggerKeys]
-0=Super+space
-1=Zenkaku_Hankaku
-2=Hangul
+0=Control+Shift_L
+1=Control+Shift_R
+2=Shift+Control_L
+3=Shift+Control_R
+4=Zenkaku_Hankaku
+5=Hangul
 
 [Hotkey/ActivateKeys]
 0=Hangul_Hanja
 
 [Hotkey/DeactivateKeys]
 0=Hangul_Romaja
-
-[Hotkey/AltTriggerKeys]
-0=Shift_L
-
-[Hotkey/EnumerateGroupForwardKeys]
-0=Super+space
 
 [Hotkey/EnumerateGroupBackwardKeys]
 0=Shift+Super+space
