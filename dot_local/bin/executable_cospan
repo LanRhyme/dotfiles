@@ -1,0 +1,4 @@
+#!/bin/sh
+umask 077
+export PATH="$HOME/.local/bin:$PATH"
+exec /usr/bin/node "$HOME/.local/opt/cospan/bin/cospan.mjs" "$@"

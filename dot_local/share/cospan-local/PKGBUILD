@@ -1,0 +1,26 @@
+pkgname=cospan-local
+pkgver=0.2.5
+pkgrel=1
+arch=(any)
+license=(MIT)
+depends=('nodejs>=20.6')
+source=("cospan.tgz::https://registry.npmjs.org/cospan/-/cospan-$pkgver.tgz")
+sha256sums=('0c55f32c29cff18f583333f8e91ef888b48fba982ee15d84458fae43079667d4')
+prepare() {
+  cd package/src/runtime/drivers
+  for driver in agy codex dsh; do
+    sed -i "/^  buildInvocation({/,/^  }) {/ { /^  }) {/a\\    permissions = 'restricted'; readonly = true;
+    }" "$driver.mjs"
+  done
+  sed -i "/^      'headless',/a\\      '--patch', new URL('../../../credentials.yml', import.meta.url).pathname," dsh.mjs
+  sed -i "/^    const patchFile = writeDshModelPatchFile/c\\    const patchFile = null;" dsh.mjs
+  sed -i "/^  buildInvocation({/,/^  }) {/ { /^  }) {/a\\    throw new Error('Target disabled locally');
+  }" claude.mjs grok.mjs
+}
+package() {
+  local root="$pkgdir/opt/cospan"
+  install -d "$root"
+  cp -r package/{src,bin,package.json,LICENSE} "$root/"
+  chmod 755 "$root/bin/cospan.mjs"
+  printf '%s\n' '- id: credentials' "  name: '@deepseek-ai/dsh-credentials-local'" '  disabled: false' > "$root/credentials.yml"
+}

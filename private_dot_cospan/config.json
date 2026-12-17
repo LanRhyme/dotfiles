@@ -1,0 +1,8 @@
+{
+  "permissions": "restricted",
+  "updateCheck": false,
+  "defaults": {
+    "codex": {"model":"gpt-6.3-astra","askModel":"gpt-6.3-astra"},
+    "dsh": {"model":"inherit","askModel":"inherit","provider":"opencode-go"}
+  }
+}
