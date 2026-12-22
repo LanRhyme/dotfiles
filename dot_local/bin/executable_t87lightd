@@ -129,13 +129,9 @@ class Engine:
     def _on_key_press(self, led):
         if not self.cfg.get("key_react", True):
             return
-        now = time.time()
-        if now - getattr(self, "_last_key_log", 0) > 1.5:
-            self._last_key_log = now
-            log(f"按键 → 灯位 {led} ({core.KEY_INDEX.get(led, '?')})")
         sp = getattr(self.effect, "spawn_at", None)
-        ok = bool(sp and sp(led))
-        log(f"   落涟漪 {ok} · 当前 {len(getattr(self.effect, '_ripples', []))} 颗")
+        if sp:
+            sp(led)
 
     def sync_reader(self):
         want = bool(self.cfg.get("key_react", True))
