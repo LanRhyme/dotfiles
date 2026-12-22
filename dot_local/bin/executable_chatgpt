@@ -1,0 +1,8 @@
+#!/bin/sh
+# Choose the GPU only at launch. Keep the existing Chromium flags.
+if [ "$(cat /sys/class/power_supply/AC/online 2>/dev/null)" = 1 ]; then
+    exec /usr/bin/prime-run /usr/bin/chatgpt "$@"
+fi
+unset __NV_PRIME_RENDER_OFFLOAD __GLX_VENDOR_LIBRARY_NAME __VK_LAYER_NV_optimus
+unset __EGL_VENDOR_LIBRARY_FILENAMES DRI_PRIME
+exec /usr/bin/chatgpt "$@"

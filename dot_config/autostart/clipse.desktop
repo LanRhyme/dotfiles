@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Clipse
+Exec=/home/lanrhyme/.local/bin/clipse -listen
+Hidden=true
+NoDisplay=false
+X-GNOME-Autostart-enabled=false

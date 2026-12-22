@@ -1,0 +1,4 @@
+{{- $desktop := joinPath .chezmoi.homeDir ".local/share/flatpak/exports/share/applications/app.zen_browser.zen.desktop" -}}
+{{- if stat $desktop -}}
+{{- include $desktop | replace "Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=launch-script.sh --file-forwarding app.zen_browser.zen " (printf "Exec=%s/.local/bin/zen --desktop-forward " .chezmoi.homeDir) -}}
+{{- end -}}

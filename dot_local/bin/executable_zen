@@ -1,0 +1,15 @@
+#!/bin/sh
+# Preserve the user's Flatpak override on AC. On battery, clear only GPU overrides.
+set -eu
+if [ "${1-}" = --desktop-forward ]; then
+    shift
+    set -- --branch=stable --arch=x86_64 --command=launch-script.sh --file-forwarding app.zen_browser.zen "$@"
+else
+    set -- app.zen_browser.zen "$@"
+fi
+if [ "$(cat /sys/class/power_supply/AC/online 2>/dev/null)" != 1 ]; then
+    set -- --unset-env=__NV_PRIME_RENDER_OFFLOAD --unset-env=__GLX_VENDOR_LIBRARY_NAME \
+        --unset-env=__EGL_VENDOR_LIBRARY_FILENAMES --unset-env=__VK_LAYER_NV_optimus \
+        --unset-env=DRI_PRIME --unset-env=LIBGL_DRI3_DISABLE "$@"
+fi
+exec /usr/bin/flatpak run "$@"
