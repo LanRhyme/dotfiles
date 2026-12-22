@@ -1,0 +1,1 @@
+SUBSYSTEM=="misc", KERNEL=="uinput", GROUP:="input", MODE:="0660", TAG+="uaccess"

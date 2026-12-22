@@ -1,0 +1,32 @@
+#!/usr/bin/bash
+# Local daily snapshots of the full chezmoi tree, including uncommitted files.
+set -euo pipefail
+umask 077
+src=$HOME/.local/share/chezmoi
+base=$HOME/.local/state/dotfiles-restore-points
+[[ -d "$src/.git" && ! -L "$base" ]]
+mkdir -p -m 700 "$base"
+exec 9>"$base/.lock"
+flock -n 9 || exit 0
+cd "$base"
+today=$(date +%F)
+[[ ! -e "$today" ]] || exit 0
+mapfile -t previous < <(find . -mindepth 1 -maxdepth 1 -type d -name '????-??-??' -printf '%f\n' | LC_ALL=C sort)
+opts=()
+if (( ${#previous[@]} )); then
+    last=${previous[-1]}
+    [[ -f "$last/.complete" && -d "$last/chezmoi" ]]
+    opts+=(--link-dest="$base/$last/chezmoi")
+fi
+tmp=$(mktemp -d "$base/.building.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+rsync -a --checksum --no-devices --no-specials "${opts[@]}" "$src/" "$tmp/chezmoi/"
+[[ -s "$tmp/chezmoi/.git/HEAD" ]]
+git --no-optional-locks -C "$tmp/chezmoi" rev-parse --verify HEAD >"$tmp/.complete"
+mv -T -- "$tmp" "$today"
+trap - EXIT
+for ((i=0; i<${#previous[@]}-6; i++));do
+    old=${previous[i]}
+    [[ "$old" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -f "$old/.complete" && -s "$old/chezmoi/.git/HEAD" ]] || continue
+    rm -rf -- "$old"
+done

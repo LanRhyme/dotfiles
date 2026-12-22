@@ -1,0 +1,11 @@
+[Unit]
+Description=Local daily chezmoi restore point
+ConditionPathIsDirectory=%h/.local/share/chezmoi/.git
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/dotfiles-restore-point
+Nice=15
+IOSchedulingClass=idle
+UMask=0077
+NoNewPrivileges=yes

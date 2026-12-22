@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the seven latest daily chezmoi restore points
+
+[Timer]
+OnCalendar=*-*-* 20:00:00
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
