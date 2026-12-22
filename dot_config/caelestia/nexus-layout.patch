@@ -1,0 +1,987 @@
+--- a/modules/bar/Bar.qml
++++ b/modules/bar/Bar.qml
+@@ -59,11 +59,15 @@
+         const id = ch.entryId;
+         const top = ch.y;
+
+-        if (id === "statusIcons" && Config.bar.popouts.statusIcons) {
++        if (id === "statusIcons") {
+             const items = (ch.item as StatusIcons).items;
+             const icon = items.childAt(items.width / 2, mapToItem(items, 0, y).y);
+-            if (icon?.name === "ime") {
+-                popouts.hasCurrent = false
++            if (icon?.name === "ime" || (!icon && popouts.currentName==="traymenu-ime")) {
++                if (popouts.currentName!=="traymenu-ime") popouts.hasCurrent=false
++                return
++            }
++            if (!Config.bar.popouts.statusIcons) {
++                popouts.hasCurrent=false
+                 return
+             }
+             if (icon) {
+@@ -204,6 +208,23 @@
+                 delegate: EntryWrapper {
+                     StatusIcons {
+                         objectName: "taskbarStatusIcons"
++                        onImeMenuRequested: anchorItem => {
++                            const panel=root.popouts
++                            if (panel.hasCurrent && panel.currentName==="traymenu-ime") {
++                                panel.close()
++                                return
++                            }
++                            panel.currentCenter=anchorItem.mapToItem(root,0,anchorItem.height/2).y
++                            panel.currentName="traymenu-ime"
++                            panel.hasCurrent=true
++                        }
++                        Connections {
++                            target: InputStatus
++                            function onMenuItemChanged(): void {
++                                if (!InputStatus.menuItem && root.popouts.currentName==="traymenu-ime")
++                                    root.popouts.hasCurrent=false
++                            }
++                        }
+                     }
+                 }
+             }
+--- a/modules/bar/components/StatusIcons.qml
++++ b/modules/bar/components/StatusIcons.qml
+@@ -12,6 +12,7 @@
+ StyledRect {
+     id: root
+
++    signal imeMenuRequested(Item anchorItem)
+     property color colour: Colours.palette.m3secondary
+     readonly property alias items: iconColumn
+
+@@ -119,9 +120,8 @@
+                                 if (event.button===Qt.LeftButton) {
+                                     InputStatus.toggle()
+                                 } else {
+-                                    const win=imeButton.QsWindow.window
+-                                    const pos=mapToItem(null,width,height/2)
+-                                    InputStatus.menu(win,Math.round(pos.x),Math.round(pos.y))
++                                    if (InputStatus.menuAvailable())
++                                        root.imeMenuRequested(imeButton)
+                                 }
+                             }
+                             StyledText {
+--- a/modules/bar/popouts/Content.qml
++++ b/modules/bar/popouts/Content.qml
+@@ -142,7 +142,7 @@
+
+         Repeater {
+             model: ScriptModel {
+-                values: SystemTray.items.values.filter(i => i.hasMenu && i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id) && !InputStatus.merged(i.id))
++                values: SystemTray.items.values.filter(i => i.hasMenu && (i===InputStatus.menuItem || (i.status!==Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id) && !InputStatus.merged(i.id))))
+             }
+
+             Popout {
+@@ -150,7 +150,7 @@
+
+                 required property SystemTrayItem modelData
+
+-                name: `traymenu${root.trayItemsToIndices[modelData.id]}`
++                name: modelData===InputStatus.menuItem ? "traymenu-ime" : `traymenu${root.trayItemsToIndices[modelData.id]}`
+                 sourceComponent: trayMenuComp
+
+                 Connections {
+--- a/modules/bar/popouts/TrayMenu.qml
++++ b/modules/bar/popouts/TrayMenu.qml
+@@ -14,6 +14,21 @@
+
+     required property PopoutState popouts
+     required property QsMenuHandle trayItem
++    readonly property bool inputMenu: popouts.currentName==="traymenu-ime"
++    function inputIcon(text: string, child: bool): string {
++        if (child) return "dictionary"
++        if (/重新启动|重启|Restart/i.test(text)) return "refresh"
++        if (/退出|Exit|Quit/i.test(text)) return "logout"
++        if (/设置|配置|Configure|Settings/i.test(text)) return "settings"
++        if (/简体|繁体|简.*繁|繁.*简/.test(text)) return "translate"
++        if (/键盘|keyboard/i.test(text)) return "keyboard"
++        if (/中州韵|Rime/i.test(text)) return "language"
++        if (/半角|全角/.test(text)) return "format_letter_spacing"
++        if (/¥|￥|\$/.test(text)) return "currency_exchange"
++        if (/单字|正常/.test(text)) return "text_fields"
++        if (/谐|拼音/.test(text)) return "spellcheck"
++        return "tune"
++    }
+
+     implicitWidth: (currentItem as SubMenu)?.hasChildren ? currentItem.implicitWidth : -Tokens.padding.large * 2
+     implicitHeight: (currentItem as SubMenu)?.hasChildren ? currentItem.implicitHeight : -Tokens.padding.large * 2
+@@ -128,13 +143,25 @@
+                             asynchronous: true
+                             anchors.left: parent.left
+
+-                            active: item.modelData.icon !== ""
+-
+-                            sourceComponent: IconImage {
++                            active: root.inputMenu || item.modelData.icon !== ""
++
++                            sourceComponent: root.inputMenu ? localGlyph : systemGlyph
++                            Component {
++                                id: localGlyph
++                                MaterialIcon {
++                                    text: root.inputIcon(item.modelData.text,item.modelData.hasChildren)
++                                    fontStyle: Tokens.font.icon.medium
++                                    color: item.modelData.checkState===Qt.Checked ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                                }
++                            }
++                            Component {
++                                id: systemGlyph
++                                IconImage {
+                                 asynchronous: true
+                                 implicitSize: label.implicitHeight
+
+                                 source: item.modelData.icon
++                                }
+                             }
+                         }
+
+@@ -144,6 +171,7 @@
+                             anchors.left: icon.right
+                             anchors.leftMargin: icon.active ? Tokens.spacing.medium : 0
+
++                            textFormat: Text.PlainText
+                             text: labelMetrics.elidedText
+                             color: item.modelData.enabled ? Colours.palette.m3onSurface : Colours.palette.m3outline
+                         }
+@@ -165,10 +193,14 @@
+                             anchors.verticalCenter: parent.verticalCenter
+                             anchors.right: parent.right
+
+-                            active: item.modelData.hasChildren
++                            active: item.modelData.hasChildren || item.modelData.buttonType!==QsMenuButtonType.None
+
+                             sourceComponent: MaterialIcon {
+-                                text: "chevron_right"
++                                text: item.modelData.hasChildren ? "chevron_right"
++                                      : item.modelData.buttonType===QsMenuButtonType.RadioButton
++                                        ? (item.modelData.checkState===Qt.Checked ? "radio_button_checked" : "radio_button_unchecked")
++                                        : item.modelData.checkState===Qt.Checked ? "check_box"
++                                        : item.modelData.checkState===Qt.PartiallyChecked ? "indeterminate_check_box" : "check_box_outline_blank"
+                                 color: item.modelData.enabled ? Colours.palette.m3onSurface : Colours.palette.m3outline
+                             }
+                         }
+--- a/modules/nexus/NavPane.qml
++++ b/modules/nexus/NavPane.qml
+@@ -13,7 +13,7 @@
+
+     required property NexusState nState
+
+-    spacing: Tokens.spacing.large
++    spacing: Tokens.spacing.medium
+
+     SearchBar {
+         id: searchField
+@@ -42,6 +42,7 @@
+     }
+
+     NavLocations {
++        onPicked: searchField.clear()
+         query: searchField.text.trim().toLowerCase()
+         Layout.fillWidth: true
+         Layout.fillHeight: true
+--- a/modules/nexus/Nexus.qml
++++ b/modules/nexus/Nexus.qml
+@@ -97,7 +97,7 @@
+         anchors.margins: Tokens.padding.large
+
+         nState: nState
+-        width: Math.min(Tokens.sizes.nexus.maxNavWidth, Math.round(root.width / 3))
++        width: Math.min(Tokens.sizes.nexus.maxNavWidth, Math.max(224,Math.round(root.width * 0.266)))
+     }
+
+     Pages {
+--- a/modules/nexus/Pages.qml
++++ b/modules/nexus/Pages.qml
+@@ -11,8 +11,10 @@
+     property int lastPageIdx
+     property int animOff
+     property Item currentItem
++    property int generation: 0
+
+     function loadPage(idx: int): void {
++        const ticket=++generation
+         if (currentItem)
+             currentItem.destroy();
+
+@@ -22,6 +24,7 @@
+         });
+
+         const attach = () => {
++            if (ticket!==root.generation) { incubator.object.destroy(); return }
+             incubator.object.anchors.fill = container;
+             currentItem = incubator.object;
+         };
+--- a/modules/nexus/common/StepperRow.qml
++++ b/modules/nexus/common/StepperRow.qml
+@@ -12,6 +12,7 @@
+     id: root
+
+     property alias label: label.text
++    property string leadingGlyph
+     property string subtext
+     property real value
+     property real from: 0
+@@ -32,6 +33,12 @@
+         anchors.rightMargin: Tokens.padding.largeIncreased
+         spacing: Tokens.spacing.medium
+
++        MaterialIcon {
++            visible: root.leadingGlyph.length>0
++            text: root.leadingGlyph
++            color: Colours.palette.m3primary
++            fontStyle: Tokens.font.icon.medium
++        }
+         ColumnLayout {
+             Layout.fillWidth: true
+             spacing: 0
+--- a/modules/nexus/common/ToggleRow.qml
++++ b/modules/nexus/common/ToggleRow.qml
+@@ -8,6 +8,7 @@
+ StyledSwitch {
+     id: root
+
++    property string leadingGlyph
+     property string subtext
+     property alias first: bg.first
+     property alias last: bg.last
+@@ -46,11 +47,22 @@
+         anchors.leftMargin: root.horizontalPadding
+         anchors.rightMargin: Tokens.spacing.medium
+
+-        implicitWidth: column.implicitWidth
++        implicitWidth: column.implicitWidth + column.anchors.leftMargin
+         implicitHeight: column.implicitHeight
+
++        MaterialIcon {
++            id: glyph
++            anchors.left: parent.left
++            anchors.verticalCenter: parent.verticalCenter
++            visible: root.leadingGlyph.length>0
++            text: root.leadingGlyph
++            color: root.checked ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++            fontStyle: Tokens.font.icon.medium
++            Behavior on color { CAnim {} }
++        }
+         Column {
+             id: column
++            anchors.leftMargin: glyph.visible ? glyph.implicitWidth+Tokens.spacing.medium : 0
+
+             anchors.left: parent.left
+             anchors.right: parent.right
+--- a/modules/nexus/navpane/NavLocations.qml
++++ b/modules/nexus/navpane/NavLocations.qml
+@@ -23,145 +23,158 @@
+             "快捷键":"热键 键盘 组合键 快捷方式"}
+         return !root.query || (p.label+" "+p.description+" "+(p.aliases ?? "")+" "+(aliases[p.label] ?? "")).toLowerCase().includes(root.query)
+     })
+-    onQueryChanged: contentY=-topMargin
+-    Connections {
+-        target: root.nState
+-        function onCurrentPageIdxChanged(): void {
+-            const item=list.itemAt(root.nState.currentPageIdx)
+-            if (!item || !item.visible) return
+-            if (item.y < root.contentY + root.topMargin)
+-                root.contentY=Math.max(-root.topMargin,item.y-root.topMargin)
+-            else if (item.y+item.height > root.contentY+root.height-root.bottomMargin)
+-                root.contentY=Math.min(root.contentHeight-root.height+root.bottomMargin,
+-                                       item.y+item.height-root.height+root.bottomMargin)
+-        }
++    signal picked()
++    readonly property var sections: [
++        ["系统总览","home",["home"]],
++        ["个性化","palette",["style","panels","island"]],
++        ["桌面与交互","view_carousel",["windows","tuning","keys","input","ime"]],
++        ["设备","devices",["display","audio","bluetooth","lights","hardware"]],
++        ["网络","wifi",["network","links"]],
++        ["应用","apps",["apps","visibility","startup","packages"]],
++        ["系统","settings",["power","storage","tasks","units","security","services","region"]],
++        ["高级","build",["aether","mobile","backups","logs","about"]]
++    ]
++    readonly property string slug: PageRegistry.pages[nState.currentPageIdx]?.slug ?? "home"
++    readonly property int currentGroup: sections.findIndex(g=>g[2].includes(slug))
++    property int expanded: currentGroup
++    function select(idx) {
++        nState.currentPageIdx=idx
++        expanded=currentGroup
++        picked()
+     }
+-
+-    topMargin: Tokens.padding.large
++    function reveal() {
++        const target=groups.itemAt(expanded)
++        if (!target || query) return
++        const bottom=target.y+target.height+bottomMargin
++        if (bottom>contentY+height) contentY=bottom-height
++        if (target.y<contentY+topMargin) contentY=target.y-topMargin
++        returnToBounds()
++    }
++    onQueryChanged: {
++        contentY=-topMargin
++        if (!query) settle.restart()
++    }
++    onExpandedChanged: settle.restart()
++    onCurrentGroupChanged: expanded=currentGroup
++    Timer { id: settle; interval: 215; onTriggered: root.reveal() }
++    topMargin: Tokens.padding.small
+     bottomMargin: Tokens.padding.large
+     contentHeight: content.implicitHeight
+-
+-    TapHandler {
+-        onTapped: root.focus = true
+-    }
+-
+-    ColumnLayout {
++    clip: true
++    Column {
+         id: content
+-
+-        anchors.left: parent.left
+-        anchors.right: parent.right
++        width: root.width
+         spacing: Tokens.spacing.extraSmall
+-
+-        StyledText {
+-            visible: !root.matches.length
+-            text: "没有匹配的设置"
+-            color: Colours.palette.m3onSurfaceVariant
+-            font: Tokens.font.body.small
+-            Layout.alignment: Qt.AlignHCenter
+-        }
+         Repeater {
+-            id: list
+-
+-            model: PageRegistry.pages
+-
+-            StyledRect {
+-                id: item
+-
++            id: groups
++            model: root.query ? [] : root.sections
++            delegate: Column {
++                id: block
+                 required property var modelData
+                 required property int index
+-
+-                readonly property int position: root.matches.indexOf(index)
+-                visible: position>=0
+-                readonly property bool isCurrentPage: index === root.nState.currentPageIdx
+-                readonly property bool isCategoryStart: position <= 0 || PageRegistry.pages[root.matches[position - 1]]?.category !== modelData.category
+-                readonly property bool isCategoryEnd: position < 0 || position === root.matches.length - 1 || PageRegistry.pages[root.matches[position + 1]]?.category !== modelData.category
+-
+-                Layout.fillWidth: true
+-                Layout.topMargin: position > 0 && isCategoryStart ? Tokens.spacing.medium : 0
+-                implicitHeight: {
+-                    const h = layout.implicitHeight + layout.anchors.margins * 2;
+-                    return h % 2 === 0 ? h : h + 1;
++                readonly property bool opened: index>0 && root.expanded===index
++                width: content.width
++                NavItem {
++                    width: block.width
++                    title: block.modelData[0]
++                    symbol: block.modelData[1]
++                    selected: root.currentGroup===block.index
++                    branch: block.index>0
++                    opened: block.opened
++                    onActivated: {
++                        if (block.index===0) root.select(0)
++                        else root.expanded=block.opened ? -1 : block.index
++                    }
+                 }
+-
+-                color: isCurrentPage ? Colours.palette.m3secondaryContainer : Colours.layer(Colours.palette.m3surfaceContainerHigh, 2)
+-
+-                topLeftRadius: stateLayer.pressed ? Tokens.rounding.medium : isCurrentPage ? Tokens.rounding.extraLargeIncreased : isCategoryStart ? Tokens.rounding.extraLarge : Tokens.rounding.extraSmall
+-                topRightRadius: stateLayer.pressed ? Tokens.rounding.medium : isCurrentPage ? Tokens.rounding.extraLargeIncreased : isCategoryStart ? Tokens.rounding.extraLarge : Tokens.rounding.extraSmall
+-                bottomLeftRadius: stateLayer.pressed ? Tokens.rounding.medium : isCurrentPage ? Tokens.rounding.extraLargeIncreased : isCategoryEnd ? Tokens.rounding.extraLarge : Tokens.rounding.extraSmall
+-                bottomRightRadius: stateLayer.pressed ? Tokens.rounding.medium : isCurrentPage ? Tokens.rounding.extraLargeIncreased : isCategoryEnd ? Tokens.rounding.extraLarge : Tokens.rounding.extraSmall
+-
+-                RadiusBehavior on topLeftRadius {}
+-                RadiusBehavior on topRightRadius {}
+-                RadiusBehavior on bottomLeftRadius {}
+-                RadiusBehavior on bottomRightRadius {}
+-
+-                StateLayer {
+-                    id: stateLayer
+-
+-                    anchors.fill: parent
+-                    topLeftRadius: parent.topLeftRadius
+-                    topRightRadius: parent.topRightRadius
+-                    bottomLeftRadius: parent.bottomLeftRadius
+-                    bottomRightRadius: parent.bottomRightRadius
+-
+-                    onClicked: root.nState.currentPageIdx = item.index
+-                }
+-
+-                RowLayout {
+-                    id: layout
+-
+-                    anchors.fill: parent
+-                    anchors.margins: Tokens.padding.large
+-                    spacing: Tokens.spacing.medium
+-
+-                    StyledRect {
+-                        Layout.fillHeight: true
+-                        Layout.topMargin: -1
+-                        Layout.bottomMargin: -1
+-                        implicitWidth: height
+-
+-                        radius: Tokens.rounding.full
+-                        color: item.isCurrentPage ? Colours.palette.m3primary : Colours.palette.m3secondaryContainer
+-
+-                        MaterialIcon {
+-                            anchors.centerIn: parent
+-                            anchors.verticalCenterOffset: 1
+-
+-                            text: item.modelData.icon
+-                            color: item.isCurrentPage ? Colours.palette.m3onPrimary : Colours.palette.m3onSecondaryContainer
+-                            fontStyle: Tokens.font.icon.builders.medium.weight(Font.Medium).build()
+-                            grade: 25
+-                            fill: item.modelData.noFill ? 0 : 1
+-                        }
+-                    }
+-
+-                    ColumnLayout {
+-                        Layout.fillWidth: true
+-                        spacing: 0
+-
+-                        StyledText {
+-                            Layout.fillWidth: true
+-                            text: item.modelData.label
+-                            font: Tokens.font.body.medium
+-                            elide: Text.ElideRight
+-                        }
+-
+-                        StyledText {
+-                            Layout.fillWidth: true
+-                            text: item.modelData.description
+-                            color: Colours.palette.m3onSurfaceVariant
+-                            font: Tokens.font.label.small
+-                            elide: Text.ElideRight
++                Item {
++                    width: block.width
++                    height: block.opened ? nested.implicitHeight : 0
++                    clip: true
++                    enabled: block.opened
++                    opacity: block.opened ? 1 : 0
++                    Behavior on height { NumberAnimation { duration: 190; easing.type: Easing.OutCubic } }
++                    Behavior on opacity { NumberAnimation { duration: 150 } }
++                    Column {
++                        id: nested
++                        width: parent.width
++                        Repeater {
++                            model: block.index===0 ? [] : block.modelData[2]
++                            delegate: NavItem {
++                                required property string modelData
++                                readonly property int page: PageRegistry.pages.findIndex(p=>p.slug===modelData)
++                                width: nested.width
++                                selected: root.slug===modelData
++                                sub: true
++                                title: PageRegistry.pages[page]?.label ?? ""
++                                symbol: PageRegistry.pages[page]?.icon ?? ""
++                                onActivated: root.select(page)
++                            }
+                         }
+                     }
+                 }
+             }
+         }
++        Repeater {
++            model: root.query ? root.matches : []
++            delegate: NavItem {
++                required property int modelData
++                width: content.width
++                title: PageRegistry.pages[modelData].label
++                symbol: PageRegistry.pages[modelData].icon
++                selected: root.nState.currentPageIdx===modelData
++                onActivated: root.select(modelData)
++            }
++        }
++        StyledText {
++            visible: root.query.length>0 && !root.matches.length
++            text: "没有匹配的设置"
++            font: Tokens.font.body.small
++            leftPadding: Tokens.padding.medium
++        }
+     }
+-
+-    component RadiusBehavior: Behavior {
+-        Anim {
+-            type: Anim.DefaultEffects
++    component NavItem: StyledRect {
++        id: item
++        required property string title
++        required property string symbol
++        property bool selected
++        property bool branch
++        property bool opened
++        property bool sub
++        signal activated()
++        implicitHeight: sub ? 38 : 51
++        radius: Tokens.rounding.large
++        color: selected ? (sub ? Colours.tPalette.m3surfaceContainerHigh : Colours.palette.m3secondaryContainer) : "transparent"
++        Behavior on color { CAnim {} }
++        StateLayer {
++            radius: item.radius
++            onClicked: item.activated()
++        }
++        RowLayout {
++            anchors.fill: parent
++            anchors.leftMargin: item.sub ? 30 : 16
++            anchors.rightMargin: 12
++            spacing: Tokens.spacing.medium
++            MaterialIcon {
++                text: item.symbol
++                fontStyle: item.sub ? Tokens.font.icon.small : Tokens.font.icon.medium
++                color: item.selected ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                fill: item.selected ? 1 : 0
++            }
++            StyledText {
++                Layout.fillWidth: true
++                text: item.title
++                font: item.sub ? Tokens.font.body.small : Tokens.font.body.medium
++                color: item.selected && item.sub ? Colours.palette.m3primary : Colours.palette.m3onSurface
++                elide: Text.ElideRight
++            }
++            MaterialIcon {
++                visible: item.branch
++                text: "expand_more"
++                rotation: item.opened ? 180 : 0
++                fontStyle: Tokens.font.icon.small
++                color: Colours.palette.m3onSurfaceVariant
++                Behavior on rotation { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
++            }
+         }
+     }
+ }
+--- a/modules/nexus/pages/ControlPage.qml
++++ b/modules/nexus/pages/ControlPage.qml
+@@ -36,6 +36,28 @@
+         }
+         return result
+     }
++    readonly property bool overview: section==="home"
++    function glyph(r) {
++        const t=r.title
++        const icons={"桌面与输入":"keyboard","Caelestia Shell":"restart_alt","应用可见性":"visibility",
++            "键盘与外设":"keyboard","主配置":"description","自启动":"rocket_launch","快捷键":"keyboard_command_key",
++            "输入设备":"mouse","显示":"monitor","布局":"view_quilt","窗口规则":"web","动画":"animation","主题色":"palette",
++            "其他设置":"tune","灯效守护进程":"settings_power","灯效推流":"light_mode","亮度":"brightness_6",
++            "速度":"speed","帧率":"movie","按键响应":"touch_app","按键余辉":"flare","自动轮换 · 0 为关闭":"autorenew",
++            "当前模式":"monitor","可变刷新率":"speed","夜间模式":"bedtime","ZJBTI-QSKD":"school",
++            "自动认证与网页登录检测":"wifi_password","更新密钥环凭据":"key","DNS":"dns","FlClash 隧道":"router",
++            "Tailscale":"hub","无线自动连接":"wifi","接收文件":"download","投屏":"cast","处理器":"memory",
++            "显卡":"developer_board","估算健康度":"battery_charging_full","充电上限":"battery_full","软件包缓存":"cleaning_services",
++            "系统日志":"article","锁定桌面":"lock","密钥环":"key","UFW 防火墙":"shield","虚拟输入设备":"keyboard",
++            "网络服务":"lan","灵动岛与暂存岛":"widgets","系统快照":"photo_camera","当前提交":"commit","软件包":"inventory_2"}
++        if (icons[t]) return icons[t]
++        if (r.percent!==undefined) return "hard_drive"
++        if (r.slider) return "tune"
++        if (r.editor) return "edit_note"
++        if (t.startsWith("缩放")) return "zoom_in"
++        return {units:"settings",links:"lan",mobile:"smartphone",security:"verified_user",logs:"article",
++                hardware:"devices",display:"monitor",startup:"rocket_launch",aether:"description"}[section] || ""
++    }
+     spacing: Tokens.spacing.medium
+     function choose(button, val, secret) {
+         if (button.target==="find-package") {
+@@ -137,7 +159,7 @@
+         }
+     }
+     RowLayout {
+-        visible: root.busy || !!root.message || !!root.confirmation
++        visible: (root.busy && !root.overview) || !!root.message || !!root.confirmation
+         Layout.fillWidth: true
+         StyledText {
+             Layout.fillWidth: true
+@@ -159,14 +181,25 @@
+             onClicked: root.request(root.pending)
+         }
+     }
++    Loader {
++        active: root.overview
++        visible: active
++        Layout.fillWidth: true
++        Layout.fillHeight: true
++        sourceComponent: Overview {
++            rows: root.rows
++            onOpenPage: slug=>root.choose({target:slug},"","")
++        }
++    }
+     ListView {
+         id: list
++        visible: !root.overview
+         Layout.fillHeight: true
+         Layout.fillWidth: true
+         clip: true
+         spacing: Tokens.spacing.extraSmall
+         enabled: !root.busy && !root.confirmation
+-        model: root.filtered
++        model: root.overview ? [] : root.filtered
+         boundsBehavior: Flickable.StopAtBounds
+         StyledText {
+             anchors.centerIn: parent
+@@ -213,6 +246,13 @@
+                         RowLayout {
+                             Layout.fillWidth: true
+                             spacing: Tokens.spacing.small
++                            MaterialIcon {
++                                text: root.glyph(cell.r)
++                                visible: !!text && !cell.r.swatch
++                                color: Colours.palette.m3primary
++                                fontStyle: Tokens.font.icon.medium
++                                Layout.rightMargin: Tokens.spacing.extraSmall
++                            }
+                             Rectangle {
+                                 visible: !!cell.r.swatch
+                                 implicitWidth: 24
+@@ -265,6 +305,7 @@
+                                 height: parent.height
+                                 radius: 3
+                                 width: parent.width*Math.min(100,cell.r.percent ?? 0)/100
++                                Behavior on width { Anim {} }
+                                 color: Colours.palette.m3primary
+                             }
+                         }
+--- a/modules/nexus/pages/DesktopPage.qml
++++ b/modules/nexus/pages/DesktopPage.qml
+@@ -16,6 +16,14 @@
+     required property NexusState nState
+     required property string section
+     required property string heading
++    function glyph(key) {
++        return ({radius:"rounded_corner",gaps:"space_dashboard",single:"center_focus_strong",
++                 follow:"mouse",back:"undo",mouseNatural:"swap_vert",left:"back_hand",
++                 tap:"touch_app",natural:"swap_vert",typing:"keyboard_hide",copy:"content_copy",
++                 ime:"translate",download:"download",media:"music_note",power:"power",
++                 device:"headphones",agent:"smart_toy",compact:"filter_1",hideFullscreen:"fullscreen",
++                 thumbs:"image",bounce:"animation",warm:"timer"})[key] ?? ""
++    }
+     property string pendingInput: ""
+     readonly property bool ime: section === "ime"
+     readonly property bool keys: section === "keys"
+@@ -109,7 +117,7 @@
+         }
+         stdout: SplitParser {
+             onRead: data => {
+-                try {root.receive(JSON.parse(data))}
++                try {if(data.trim())root.receive(JSON.parse(data))}
+                 catch(e) {root.receive({error:"设置服务返回了无效数据"})}
+             }
+         }
+@@ -239,6 +247,7 @@
+                     Component {
+                         id: toggleComponent
+                         ToggleRow {
++                            leadingGlyph: root.glyph(cell.r.key)
+                             first: cell.start
+                             last: cell.end
+                             text: cell.r.label
+@@ -250,6 +259,7 @@
+                     Component {
+                         id: stepComponent
+                         StepperRow {
++                            leadingGlyph: root.glyph(cell.r.key)
+                             first: cell.start
+                             last: cell.end
+                             label: cell.r.label
+--- /dev/null
++++ b/modules/nexus/pages/Overview.qml
+@@ -0,0 +1,277 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Caelestia.Config
++import Caelestia.I18n
++import Caelestia.Services
++import qs.components
++import qs.components.controls
++import qs.components.containers
++import qs.services
++import qs.utils
++
++VerticalFadeFlickable {
++    id: root
++    required property var rows
++    signal openPage(string slug)
++    function info(title) { return rows.find(r=>r.title===title) ?? {} }
++    readonly property var host: rows.find(r=>r.hero) ?? {}
++    readonly property var disk: info("/")
++    readonly property var power: rows.find(r=>r.power) ?? {}
++    ServiceRef { service: Cpu }
++    ServiceRef { service: Memory }
++    contentHeight: content.implicitHeight
++    bottomMargin: Tokens.padding.large
++    clip: true
++    ColumnLayout {
++        id: content
++        width: root.width
++        spacing: Tokens.spacing.medium
++        StyledRect {
++            Layout.fillWidth: true
++            implicitHeight: 86
++            color: Colours.palette.m3secondaryContainer
++            radius: Tokens.rounding.extraLarge
++            StateLayer {
++                radius: parent.radius
++                onClicked: root.openPage("about")
++            }
++            RowLayout {
++                anchors.fill: parent
++                anchors.margins: Tokens.padding.large
++                spacing: Tokens.spacing.large
++                MaterialIcon {
++                    text: "laptop"
++                    fontStyle: Tokens.font.icon.extraLarge
++                    color: Colours.palette.m3onSecondaryContainer
++                }
++                ColumnLayout {
++                    Layout.fillWidth: true
++                    spacing: Tokens.spacing.extraSmall
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: root.host.title || "本机"
++                        font: Tokens.font.title.large
++                        color: Colours.palette.m3onSecondaryContainer
++                        elide: Text.ElideRight
++                    }
++                    StyledText {
++                        Layout.fillWidth: true
++                        text: root.host.note || "正在读取系统信息…"
++                        font: Tokens.font.body.small
++                        color: Colours.palette.m3onSecondaryContainer
++                        elide: Text.ElideRight
++                    }
++                }
++                MaterialIcon {
++                    text: "chevron_right"
++                    color: Colours.palette.m3onSecondaryContainer
++                    fontStyle: Tokens.font.icon.medium
++                }
++            }
++        }
++        GridLayout {
++            Layout.fillWidth: true
++            columns: root.width>=485 ? 2 : 1
++            rowSpacing: Tokens.spacing.medium
++            columnSpacing: Tokens.spacing.medium
++            uniformCellWidths: true
++            Tile {
++                title: "处理器"
++                symbol: "memory"
++                detail: "查看进程"
++                progress: Cpu.percentage
++                targetPage: "tasks"
++            }
++            Tile {
++                title: "内存"
++                symbol: "memory_alt"
++                detail: Units.formatKibUsage(Memory.used,Memory.total)
++                progress: Memory.percentage
++                targetPage: "hardware"
++                accent: Colours.palette.m3tertiary
++            }
++            Tile {
++                title: "无线网络"
++                symbol: "wifi"
++                detail: root.info("网络与设备").note || "—"
++                targetPage: "network"
++            }
++            Tile {
++                title: ProfileCycle.title
++                symbol: ProfileCycle.icon
++                detail: root.power.note || "电源模式"
++                targetPage: "power"
++                cycle: true
++            }
++        }
++        StyledRect {
++            Layout.fillWidth: true
++            radius: Tokens.rounding.large
++            color: Colours.tPalette.m3surfaceContainer
++            implicitHeight: 83
++            StateLayer {
++                radius: parent.radius
++                onClicked: root.openPage("storage")
++            }
++            ColumnLayout {
++                anchors.fill: parent
++                anchors.margins: Tokens.padding.large
++                spacing: Tokens.spacing.medium
++                RowLayout {
++                    Layout.fillWidth: true
++                    MaterialIcon { text: "hard_drive"; color: Colours.palette.m3primary; fontStyle: Tokens.font.icon.medium }
++                    StyledText { text: "系统分区"; font: Tokens.font.title.medium }
++                    StyledText {
++                        Layout.fillWidth: true
++                        horizontalAlignment: Text.AlignRight
++                        text: root.disk.note || "—"
++                        font: Tokens.font.body.small
++                        color: Colours.palette.m3onSurfaceVariant
++                        elide: Text.ElideRight
++                    }
++                }
++                Rectangle {
++                    Layout.fillWidth: true
++                    implicitHeight: 8
++                    radius: 4
++                    color: Colours.palette.m3surfaceVariant
++                    Rectangle {
++                        height: parent.height
++                        width: parent.width*(root.disk.percent ?? 0)/100
++                        radius: 4
++                        color: Colours.palette.m3primary
++                        Behavior on width { NumberAnimation {duration: 360; easing.type: Easing.OutCubic} }
++                    }
++                }
++            }
++        }
++        StyledText {
++            Layout.topMargin: Tokens.spacing.small
++            text: "常用设置"
++            font: Tokens.font.title.medium
++        }
++        GridLayout {
++            Layout.fillWidth: true
++            columns: root.width>=490 ? 4 : 2
++            uniformCellWidths: true
++            columnSpacing: Tokens.spacing.small
++            rowSpacing: Tokens.spacing.small
++            Repeater {
++                model: [["dashboard","Aether","aether"],["keyboard","键盘灯效","lights"],["school","校园网","links"],["palette","个性化","style"]]
++                StyledRect {
++                    id: shortCard
++                    required property var modelData
++                    Layout.fillWidth: true
++                    implicitHeight: 78
++                    radius: Tokens.rounding.large
++                    color: Colours.tPalette.m3surfaceContainer
++                    StateLayer {
++                        id: area
++                        radius: parent.radius
++                        onClicked: root.openPage(shortCard.modelData[2])
++                    }
++                    Column {
++                        anchors.centerIn: parent
++                        spacing: Tokens.spacing.small
++                        scale: area.pressed ? 0.93 : 1
++                        Behavior on scale { Anim {} }
++                        MaterialIcon {
++                            anchors.horizontalCenter: parent.horizontalCenter
++                            text: shortCard.modelData[0]
++                            color: Colours.palette.m3primary
++                            fontStyle: Tokens.font.icon.medium
++                        }
++                        StyledText {
++                            anchors.horizontalCenter: parent.horizontalCenter
++                            text: shortCard.modelData[1]
++                            font: Tokens.font.body.small
++                        }
++                    }
++                }
++            }
++        }
++        RowLayout {
++            Layout.fillWidth: true
++            StyledText {
++                Layout.fillWidth: true
++                text: root.info("用户服务").note==="0 个失败单元" ? "用户服务运行正常" : root.info("用户服务").note || ""
++                font: Tokens.font.body.small
++                color: Colours.palette.m3onSurfaceVariant
++            }
++            TextButton { text: "后台服务"; type: TextButton.Tonal; onClicked: root.openPage("units") }
++            TextButton { text: "诊断日志"; type: TextButton.Tonal; onClicked: root.openPage("logs") }
++        }
++    }
++    component Tile: StyledRect {
++        id: tile
++        required property string title
++        required property string detail
++        required property string symbol
++        required property string targetPage
++        property bool cycle
++        property real progress: -1
++        property color accent: Colours.palette.m3primary
++        Layout.fillWidth: true
++        implicitHeight: progress>=0 ? 108 : 88
++        radius: Tokens.rounding.large
++        color: Colours.tPalette.m3surfaceContainer
++        StateLayer {
++            radius: parent.radius
++            onClicked: root.openPage(tile.targetPage)
++        }
++        RowLayout {
++            anchors.fill: parent
++            anchors.margins: Tokens.padding.large
++            spacing: Tokens.spacing.small
++            ColumnLayout {
++                Layout.fillWidth: true
++                Layout.minimumWidth: 0
++                spacing: Tokens.spacing.small
++                RowLayout {
++                    MaterialIcon {
++                        text: tile.symbol
++                        color: tile.accent
++                        fontStyle: Tokens.font.icon.medium
++                    }
++                    StyledText { text: tile.title; font: Tokens.font.title.medium }
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: tile.detail
++                    textFormat: Text.PlainText
++                    font: Tokens.font.body.small
++                    elide: Text.ElideRight
++                    color: Colours.palette.m3onSurfaceVariant
++                }
++            }
++            CircularProgress {
++                visible: tile.progress>=0
++                implicitSize: 76
++                strokeWidth: 6
++                fgColour: tile.accent
++                value: Math.max(0,tile.progress)
++                Behavior on clampedVal { Anim {} }
++                StyledText {
++                    anchors.centerIn: parent
++                    text: Math.round(Math.max(0,tile.progress)*100)+"%"
++                    font: Tokens.font.title.medium
++                    color: tile.accent
++                }
++            }
++            IconButton {
++                visible: tile.cycle
++                type: IconButton.Tonal
++                icon: "sync"
++                Accessible.name: "切换电源档位"
++                onClicked: ProfileCycle.cycle()
++            }
++            MaterialIcon {
++                visible: !tile.cycle && tile.progress<0
++                text: "chevron_right"
++                fontStyle: Tokens.font.icon.medium
++                color: Colours.palette.m3outline
++            }
++        }
++    }
++}
+--- a/services/InputStatus.qml
++++ b/services/InputStatus.qml
+@@ -14,10 +14,11 @@
+     function merged(id: string): bool {
+         return integrated && id.toLowerCase()==="fcitx"
+     }
+-    function menu(win: var, x: int, y: int): void {
+-        const item=SystemTray.items.values.find(i=>i.id.toLowerCase()==="fcitx" && i.hasMenu)
+-        if (item && win) item.display(win,x,y)
+-        else Toaster.toast("输入法","Fcitx 菜单暂不可用","keyboard")
++    readonly property var menuItem: SystemTray.items.values.find(i=>merged(i.id) && i.hasMenu) ?? null
++    function menuAvailable(): bool {
++        if (menuItem) return true
++        Toaster.toast("输入法","Fcitx 菜单暂不可用","keyboard")
++        return false
+     }
+     function toggle(): void {
+         if (!change.running) change.running=true
