@@ -1,0 +1,934 @@
+--- a/shell.qml
++++ b/shell.qml
+@@ -1,3 +1,4 @@
++//@ pragma UseQApplication
+ //@ pragma Env QS_CRASHREPORT_URL=https://github.com/caelestia-dots/shell/issues/new?template=crash.yml
+ //@ pragma DefaultEnv QS_NO_RELOAD_POPUP=1
+ //@ pragma DefaultEnv QS_DROP_EXPENSIVE_FONTS=1
+--- a/daemons/GameMode.qml
++++ b/daemons/GameMode.qml
+@@ -1,67 +1,33 @@
+ import QtQuick
+ import Quickshell
+ import Quickshell.Io
++import Quickshell.Services.UPower
+ import Caelestia
+ import Caelestia.Config
+-import Caelestia.I18n
+-import Caelestia.State
+ import qs.services
+
+ Scope {
+-    id: root
+-
+-    function applyGameMode(): void {
+-        Hypr.extras.applyOptions(GlobalConfig.utilities.gameMode.options);
+-    }
+-
+-    function syncState(enableDisable: bool): void {
+-        if (RuntimeState.gameMode) {
+-            root.applyGameMode();
+-            if (GlobalConfig.utilities.toasts.gameModeChanged)
+-                Toaster.toast(Tr.tr("Game mode enabled"), Tr.tr("Disabled Hyprland animations, blur, gaps and shadows"), "gamepad");
+-        } else if (enableDisable) {
+-            Hypr.extras.message("reload");
+-            if (GlobalConfig.utilities.toasts.gameModeChanged)
+-                Toaster.toast(Tr.tr("Game mode disabled"), Tr.tr("Hyprland settings restored"), "gamepad");
++    Connections {
++        target: PowerProfiles
++        function onProfileChanged(): void {
++            Qt.callLater(() => {
++                if (GlobalConfig.utilities.toasts.gameModeChanged)
++                    Toaster.toast("电源模式", ProfileCycle.title, ProfileCycle.icon)
++            })
+         }
+     }
+
+-    Component.onCompleted: syncState(false)
+-
+-    Connections {
+-        function onGameModeChanged(): void {
+-            root.syncState(true);
++    // Keep the existing IPC target for shortcuts without writing any profile on startup.
++    IpcHandler {
++        target: "gameMode"
++        function isEnabled(): bool { return ProfileCycle.performance }
++        function profile(): string { return ProfileCycle.title }
++        function toggle(): void { ProfileCycle.cycle() }
++        function enable(): void {
++            if (PowerProfiles.hasPerformanceProfile) PowerProfiles.profile = PowerProfile.Performance
+         }
+-
+-        target: RuntimeState
+-    }
+-
+-    Connections {
+-        function onConfigReloaded(): void {
+-            if (RuntimeState.gameMode)
+-                root.applyGameMode();
++        function disable(): void {
++            if (ProfileCycle.performance) PowerProfiles.profile = PowerProfile.Balanced
+         }
+-
+-        target: Hypr
+-    }
+-
+-    IpcHandler {
+-        function isEnabled(): bool {
+-            return RuntimeState.gameMode;
+-        }
+-
+-        function toggle(): void {
+-            RuntimeState.gameMode = !RuntimeState.gameMode;
+-        }
+-
+-        function enable(): void {
+-            RuntimeState.gameMode = true;
+-        }
+-
+-        function disable(): void {
+-            RuntimeState.gameMode = false;
+-        }
+-
+-        target: "gameMode"
+     }
+ }
+--- a/modules/bar/Bar.qml
++++ b/modules/bar/Bar.qml
+@@ -9,7 +9,6 @@
+ import qs.components
+ import qs.services
+ import qs.modules.bar.popouts as BarPopouts
+-import qs.modules.nexus as NexusUi
+
+ ColumnLayout {
+     id: root
+@@ -63,6 +62,10 @@
+         if (id === "statusIcons" && Config.bar.popouts.statusIcons) {
+             const items = (ch.item as StatusIcons).items;
+             const icon = items.childAt(items.width / 2, mapToItem(items, 0, y).y);
++            if (icon?.name === "ime") {
++                popouts.hasCurrent = false
++                return
++            }
+             if (icon) {
+                 popouts.currentName = icon.name;
+                 popouts.currentCenter = Qt.binding(() => icon.mapToItem(root, 0, icon.implicitHeight / 2).y);
+@@ -207,31 +210,9 @@
+             DelegateChoice {
+                 roleValue: "power"
+                 delegate: EntryWrapper {
+-                    Column {
+-                        spacing: Tokens.spacing.medium
+-                        Item {
+-                            objectName: "taskbarSettingsButton"
+-                            width: powerButton.implicitWidth
+-                            height: powerButton.implicitHeight
+-                            StateLayer {
+-                                anchors.fill: undefined
+-                                anchors.centerIn: parent
+-                                implicitWidth: implicitHeight
+-                                implicitHeight: parent.height + Tokens.padding.small
+-                                radius: Tokens.rounding.full
+-                                onClicked: NexusUi.WindowFactory.create()
+-                            }
+-                            MaterialIcon {
+-                                anchors.centerIn: parent
+-                                text: "settings"
+-                                fontStyle: Tokens.font.icon.builders.small.weight(Font.Bold).build()
+-                            }
+-                        }
+-                        Power {
+-                            id: powerButton
+-                            objectName: "taskbarPowerButton"
+-                            screenState: root.screenState
+-                        }
++                    Power {
++                        objectName: "taskbarPowerButton"
++                        screenState: root.screenState
+                     }
+                 }
+             }
+--- a/modules/island/ActivityIsland.qml
++++ b/modules/island/ActivityIsland.qml
+@@ -94,6 +94,7 @@
+     }
+
+     function accept(event) {
++        if (event.imeState !== undefined) InputStatus.mode = event.imeState
+         if (event.ime) flash("ime", "keyboard", event.ime === "中" ? "中文输入" : event.ime === "EN" ? "英文输入" : event.ime, "", 900, 2)
+         if (event.download && preferences.download!==false) download(event)
+         if (event.clipboard !== undefined) clipboardReady = event.clipboard
+@@ -125,6 +126,7 @@
+             }
+         }
+         onExited: {
++            InputStatus.mode = "—"
+             root.transfer = ""
+             root.counts = ({})
+             root.clipboardReady = false
+--- a/modules/bar/components/StatusIcons.qml
++++ b/modules/bar/components/StatusIcons.qml
+@@ -108,11 +108,29 @@
+                 DelegateChoice {
+                     roleValue: "kbLayout"
+                     delegate: EntryWrapper {
+-                        StyledText {
+-                            animate: true
+-                            text: Hypr.kbLayout
+-                            color: root.colour
+-                            font: Tokens.font.mono.medium
++                        name: "ime"
++                        MouseArea {
++                            id: imeButton
++                            implicitWidth: root.implicitWidth
++                            implicitHeight: Math.max(imeLabel.implicitHeight, 22)
++                            acceptedButtons: Qt.LeftButton | Qt.RightButton
++                            Accessible.name: "输入法 · "+imeLabel.text
++                            onClicked: event => {
++                                if (event.button===Qt.LeftButton) {
++                                    InputStatus.toggle()
++                                } else {
++                                    const win=imeButton.QsWindow.window
++                                    const pos=mapToItem(null,width,height/2)
++                                    InputStatus.menu(win,Math.round(pos.x),Math.round(pos.y))
++                                }
++                            }
++                            StyledText {
++                                id: imeLabel
++                                anchors.centerIn: parent
++                                text: InputStatus.mode
++                                color: root.colour
++                                font: Tokens.font.mono.medium
++                            }
+                         }
+                     }
+                 }
+--- a/modules/bar/components/Tray.qml
++++ b/modules/bar/components/Tray.qml
+@@ -71,7 +71,7 @@
+             id: items
+
+             model: ScriptModel {
+-                values: SystemTray.items.values.filter(i => i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id))
++                values: SystemTray.items.values.filter(i => i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id) && !InputStatus.merged(i.id))
+             }
+
+             TrayItem {}
+--- a/modules/bar/popouts/Content.qml
++++ b/modules/bar/popouts/Content.qml
+@@ -16,7 +16,7 @@
+     readonly property Popout currentPopout: content.children.find(c => c.shouldBeActive) ?? null
+     readonly property Item current: currentPopout?.item ?? null
+
+-    readonly property var trayItemsToIndices: SystemTray.items.values.filter(i => i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id)).reduce((acc, item, i) => {
++    readonly property var trayItemsToIndices: SystemTray.items.values.filter(i => i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id) && !InputStatus.merged(i.id)).reduce((acc, item, i) => {
+         acc[item.id] = i;
+         return acc;
+     }, {})
+@@ -142,7 +142,7 @@
+
+         Repeater {
+             model: ScriptModel {
+-                values: SystemTray.items.values.filter(i => i.hasMenu && i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id))
++                values: SystemTray.items.values.filter(i => i.hasMenu && i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id) && !InputStatus.merged(i.id))
+             }
+
+             Popout {
+--- a/modules/nexus/pages/DesktopPage.qml
++++ b/modules/nexus/pages/DesktopPage.qml
+@@ -90,6 +90,13 @@
+         items=data.rows
+         message=applying ? "已应用" : ""
+     }
++    Connections {
++        target: ProfileCycle
++        enabled: root.section==="power"
++        function onCurrentChanged(): void {
++            if (!root.changed && !job.running) root.request(false)
++        }
++    }
+     Component.onCompleted: request(false)
+     Process {
+         id: job
+--- a/modules/nexus/pages/panels/UtilitiesPanel.qml
++++ b/modules/nexus/pages/panels/UtilitiesPanel.qml
+@@ -119,8 +119,8 @@
+         }
+
+         ToggleRow {
+-            text: Tr.tr("Game mode")
+-            subtext: Tr.tr("Toggle game mode")
++            text: "电源模式"
++            subtext: "依次切换节能、平衡和高性能"
+             disabled: !Config.utilities.cards.quickToggles
+             checked: root.isToggleOn("gameMode")
+             onToggled: root.setToggleOn("gameMode", checked)
+--- a/modules/nexus/pages/services/NotificationsPage.qml
++++ b/modules/nexus/pages/services/NotificationsPage.qml
+@@ -135,7 +135,7 @@
+         }
+
+         ToggleRow {
+-            text: Tr.tr("Game mode changes")
++            text: "电源模式变化"
+             checked: GlobalConfig.utilities.toasts.gameModeChanged
+             onToggled: GlobalConfig.utilities.toasts.gameModeChanged = checked
+         }
+--- a/modules/nexus/pages/panels/taskbar/BarStatusIcons.qml
++++ b/modules/nexus/pages/panels/taskbar/BarStatusIcons.qml
+@@ -10,7 +10,7 @@
+
+     readonly property var builtinIcons: ({
+             lockStatus: Tr.tr("Lock keys"),
+-            kbLayout: Tr.tr("Keyboard layout"),
++            kbLayout: "输入法 · 左键切换，右键菜单",
+             audio: Tr.tr("Speakers"),
+             microphone: Tr.tr("Microphone"),
+             network: Tr.tr("Network"),
+--- a/modules/utilities/cards/Toggles.qml
++++ b/modules/utilities/cards/Toggles.qml
+@@ -51,7 +51,7 @@
+         spacing: Tokens.spacing.medium
+
+         StyledText {
+-            text: Tr.tr("Quick toggles")
++            text: Tr.tr("Quick toggles") + (root.quickToggles.some(t=>t.id==="gameMode") ? "  ·  "+ProfileCycle.title : "")
+             font: Tokens.font.body.medium
+         }
+
+@@ -124,9 +124,12 @@
+                 DelegateChoice {
+                     roleValue: "gameMode"
+                     delegate: Toggle {
+-                        icon: "gamepad"
+-                        checked: RuntimeState.gameMode
+-                        onClicked: RuntimeState.gameMode = !RuntimeState.gameMode
++                        icon: ProfileCycle.icon
++                        isToggle: false
++                        inactiveOnColour: Colours.palette.m3onSurfaceVariant
++                        checked: ProfileCycle.performance
++                        Accessible.name: "电源模式 · " + ProfileCycle.title
++                        onClicked: ProfileCycle.cycle()
+                     }
+                 }
+                 DelegateChoice {
+--- a/modules/bar/popouts/Wrapper.qml
++++ b/modules/bar/popouts/Wrapper.qml
+@@ -145,7 +145,7 @@
+                 anchors.fill: parent
+                 nState.screen: root.screen
+                 nState.animatingContainer: nexus.opacity < 1
+-                nState.currentPageIdx: ["appearance", "network", "bluetooth", "audio"].indexOf(root.queuedMode)
++                nState.currentPageIdx: ["home", "appearance", "network", "bluetooth", "audio"].indexOf(root.queuedMode)
+                 onClose: root.close()
+             }
+         }
+--- a/modules/nexus/NavPane.qml
++++ b/modules/nexus/NavPane.qml
+@@ -20,7 +20,7 @@
+
+         Layout.fillWidth: true
+
+-        placeholderText: Tr.tr("Search settings")
++        placeholderText: "搜索设置或拼音"
+         font: Tokens.font.body.large
+
+         bg.color: Colours.tPalette.m3surfaceContainerLowest
+--- a/modules/nexus/PageRegistry.qml
++++ b/modules/nexus/PageRegistry.qml
+@@ -7,8 +7,9 @@
+     id: root
+
+     readonly property list<var> pages: [
++        {"slug": "home", "label": "系统总览", "icon": "home", "description": "常用设置、资源与电量", "category": "home", "aliases": "首页 CPU 内存 声音 xitongzonglan xtzl changyongshezhiziyuanyudianliang cyzzyydl shouyecpuneicunshengyin sycncsy"},
+         // Appearance
+-        {
++        {slug: "style", aliases: "bizhiyuyangshi bzys style ",
+             label: Tr.tr("Wallpaper & style"),
+             icon: "palette",
+             description: Tr.tr("Wallpaper, fonts, colours"),
+@@ -23,20 +24,20 @@
+         //     description: Tr.tr("Output configuration"),
+         //     category: "connectivity"
+         // },
+-        {
++        {slug: "network", aliases: "wangluowuxianredian wlwx network  wangluo wifi vpn",
+             label: Tr.tr("Network"),
+             icon: "wifi",
+             description: Tr.tr("Wi-Fi, ethernet, VPN"),
+             category: "connectivity"
+         },
+-        {
++        {slug: "bluetooth", aliases: "lanyalianjieshebei lyljsb bluetooth  lanya",
+             label: Tr.tr("Connected devices"),
+             icon: "devices_other",
+             description: Tr.tr("Bluetooth, pairing"),
+             category: "connectivity",
+             noFill: true
+         },
+-        {
++        {slug: "audio", aliases: "yinpinshengyinyinliang ypsyyl audio ",
+             label: Tr.tr("Audio"),
+             icon: "volume_up",
+             description: Tr.tr("App volumes, sound devices"),
+@@ -44,47 +45,50 @@
+         },
+
+         // Desktop
+-        {label: "显示与电源", icon: "monitor", description: "显示器、亮度与电源模式", category: "desktop"},
+-        {label: "窗口与工作区", icon: "view_carousel", description: "圆角、间距与焦点", category: "desktop"},
+-        {label: "鼠标与触控板", icon: "mouse", description: "速度、轻触与滚动", category: "desktop"},
+-        {label: "输入法", icon: "keyboard", description: "雾凇拼音、候选框和动态短语", category: "desktop"},
+-        {label: "灵动岛与暂存岛", icon: "widgets", description: "事件提示、动效与缩略图", category: "desktop"},
+-        {label: "快捷键", icon: "keyboard", description: "搜索按键与操作", category: "desktop"},
++        {slug: "power", aliases: "xianshiyudianyuan xsydy power 游戏模式 节能 平衡 高性能 性能模式 youximoshi xingneng ", label: "显示与电源", icon: "monitor", description: "显示器、亮度与电源模式", category: "desktop"},
++        {slug: "windows", aliases: "chuangkouyugongzuoqu ckygzq windows ", label: "窗口与工作区", icon: "view_carousel", description: "圆角、间距与焦点", category: "desktop"},
++        {slug: "input", aliases: "shubiaoyuchukongban sbyckb input ", label: "鼠标与触控板", icon: "mouse", description: "速度、轻触与滚动", category: "desktop"},
++        {slug: "ime", aliases: "shurufa srf ime ", label: "输入法", icon: "keyboard", description: "雾凇拼音、候选框和动态短语", category: "desktop"},
++        {slug: "island", aliases: "lingdongdaoyuzancundao lddyzcd island ", label: "灵动岛与暂存岛", icon: "widgets", description: "事件提示、动效与缩略图", category: "desktop"},
++        {slug: "keys", aliases: "kuaijiejian kjj keys ", label: "快捷键", icon: "keyboard", description: "搜索按键与操作", category: "desktop"},
+
+-        // System
+-        {
+-            label: Tr.tr("Updates"),
+-            icon: "update",
+-            description: Tr.tr("System updates"),
+-            category: "system"
+-        },
+-        {
+-            label: Tr.tr("Plugins"),
+-            icon: "extension",
+-            description: Tr.tr("Manage plugins"),
+-            category: "system"
+-        },
++        {"slug": "aether", "label": "Aether 配置中心", "icon": "dashboard", "description": "桌面重载、配置与应用", "category": "system", "aliases": "niri fcitx5 重启 aetherpeizhizhongxin apzx zhuomianzhongzaipeizhiyuyingyong zmzzpzyy nirifcitx5zhongqi nfzq"},
++        {"slug": "lights", "label": "键盘灯效", "icon": "keyboard", "description": "T87 Ultra、亮度与按键响应", "category": "system", "aliases": "t87light 狼途 RGB dengxiao jpdx xiaoguo jianpandengxiao jpd t87ultraliangduyuanjianxiangying tuldyajxy t87lightlangturgbdengxiaojpdxiaoguo tlrdjx"},
++        {"slug": "visibility", "label": "应用可见性", "icon": "visibility", "description": "系统菜单显示与隐藏", "category": "system", "aliases": "Aether NoDisplay 隐藏 yingyongkejianxing yyjx xitongcaidanxianshiyuyincang xcdxyc aethernodisplayyincang anyc"},
++        {"slug": "display", "label": "屏幕与刷新率", "icon": "desktop_windows", "description": "分辨率、缩放与 VRR", "category": "system", "aliases": "显示器 排列 dpi 帧率 pingmuyushuaxinlu pmysxl fenbianlusuofangyuvrr fblsv xianshiqipailiedpizhenlu xpldzl"},
++        {"slug": "tuning", "label": "动效与改键", "icon": "tune", "description": "窗口动画、快捷键编辑", "category": "system", "aliases": "niri 键盘 按键 dongxiaoyugaijian dxyg chuangkoudonghuakuaijiejianbianji ckdhkjjbj nirijianpananjian njpaj"},
++        {"slug": "links", "label": "校园网与隧道", "icon": "router", "description": "自动登录、DNS、Tailscale", "category": "system", "aliases": "FlClash 代理 校园网 热点 密码 凭据 xiaoyuanwangyusuidao xywysd zidongdengludnstailscale zdddt flclashdailixiaoyuanwangredianmimapingju fdlxywrmmpj"},
++        {"slug": "mobile", "label": "手机与平板", "icon": "smartphone", "description": "ADB、设备电量与文件", "category": "system", "aliases": "安卓 红米 一加 K60 传输 shoujiyupingban sjpb adbshebeidianliangyuwenjian asbdlywj anzhuohongmiyijiak60chuanshu azhmyjkcs"},
++        {"slug": "hardware", "label": "硬件与电池", "icon": "memory", "description": "温度、显卡与 USB 设备", "category": "system", "aliases": "GPU 手柄 充电 健康度 yingjianyudianchi yydc wenduxiankayuusbshebei wxyusb gpushoubingchongdianjiankangdu gsbcdjkd"},
++        {"slug": "storage", "label": "存储空间", "icon": "hard_drive", "description": "磁盘、挂载与缓存", "category": "system", "aliases": "Windows 分区 硬盘 清理 cunchukongjian cck cipanguazaiyuhuancun cpgzyhc windowsfenquyingpanqingli wfqyql"},
++        {"slug": "tasks", "label": "进程管理", "icon": "monitoring", "description": "内存、CPU 与结束进程", "category": "management", "aliases": "任务管理器 性能 占用 jinchengguanli jcgl neicuncpuyujieshujincheng nccyjsjc renwuguanliqixingnengzhanyong rwglqxnzy"},
++        {"slug": "startup", "label": "开机自启", "icon": "rocket_launch", "description": "登录启动项与 niri 会话", "category": "management", "aliases": "自动启动 FlClash kaijiziqi kjq dengluqidongxiangyunirihuihua dqdxynhh zidongqidongflclash zdqdf"},
++        {"slug": "units", "label": "后台服务", "icon": "settings_applications", "description": "用户与系统服务", "category": "management", "aliases": "systemd SSH 蓝牙 Docker 打印机 houtaifuwu htfw yonghuyuxitongfuwu yyxfw systemdsshlanyadockerdayinji sslyddyj"},
++        {"slug": "packages", "label": "软件包", "icon": "inventory_2", "description": "查找、安装与卸载", "category": "management", "aliases": "应用管理 pacman ruanjianbao rjb chazhaoanzhuangyuxiezai czazyxz yingyongguanlipacman yylp"},
++        {"slug": "security", "label": "安全与权限", "icon": "shield", "description": "锁屏、防火墙与权限", "category": "management", "aliases": "安全 UFW 账户 用户 anquanyuquanxian aqyqx suopingfanghuoqiangyuquanxian spfhyqx anquanufwzhanghuyonghu aquzhy"},
++        {"slug": "logs", "label": "诊断日志", "icon": "article", "description": "本次启动的服务日志", "category": "management", "aliases": "故障 排查 journal zhenduanrizhi zdz benciqidongdefuwurizhi bqddfwrz guzhangpaichajournal gzpcj"},
++        {"slug": "backups", "label": "配置与备份", "icon": "restore", "description": "偏好恢复、快照与 Chezmoi", "category": "management", "aliases": "dotfiles 默认值 snapper peizhiyubeifen pzbf pianhaohuifukuaizhaoyuchezmoi phhfkzyc dotfilesmorenzhisnapper dmrzs"},
+
+         // Shell
+-        {
++        {slug: "panels", aliases: "mianban mb panels ",
+             label: Tr.tr("Panels"),
+             icon: "dock_to_bottom",
+             description: Tr.tr("Dashboard, taskbar, launcher, sidebar"),
+             category: "shell"
+         },
+-        {
++        {slug: "apps", aliases: "yingyong yy apps ",
+             label: Tr.tr("Apps"),
+             icon: "apps",
+             description: Tr.tr("Default apps, favourites, hidden apps"),
+             category: "shell"
+         },
+-        {
++        {slug: "services", aliases: "fuwu fw services ",
+             label: Tr.tr("Services"),
+             icon: "build",
+             description: Tr.tr("Poll intervals, lyrics backend"),
+             category: "shell"
+         },
+-        {
++        {slug: "region", aliases: "yuyanyudequ yyydq region ",
+             label: Tr.tr("Language & region"),
+             icon: "globe",
+             description: Tr.tr("UI language, weather location, display units"),
+@@ -92,7 +96,7 @@
+         },
+
+         // About
+-        {
++        {slug: "about", aliases: "guanyu gy about ",
+             label: Tr.tr("About"),
+             icon: "info",
+             description: Tr.tr("System information, credits"),
+--- a/modules/nexus/PageCompRegistry.qml
++++ b/modules/nexus/PageCompRegistry.qml
+@@ -21,6 +21,7 @@
+     id: root
+
+     readonly property list<Component> pageComps: [
++        Component { ControlPage { section: "home"; heading: "系统总览" } },
+         // Appearance
+         Component {
+             // Wallpaper & style
+@@ -101,13 +102,22 @@
+         Component { DesktopPage { section: "island"; heading: "灵动岛与暂存岛" } },
+         Component { DesktopPage { section: "keys"; heading: "快捷键" } },
+
+-        // System
+-        Component {
+-            PlaceholderComp {}
+-        },
+-        Component {
+-            PlaceholderComp {}
+-        },
++        Component { ControlPage { section: "aether"; heading: "Aether 配置中心" } },
++        Component { ControlPage { section: "lights"; heading: "键盘灯效" } },
++        Component { ControlPage { section: "visibility"; heading: "应用可见性" } },
++        Component { ControlPage { section: "display"; heading: "屏幕与刷新率" } },
++        Component { ControlPage { section: "tuning"; heading: "动效与改键" } },
++        Component { ControlPage { section: "links"; heading: "校园网与隧道" } },
++        Component { ControlPage { section: "mobile"; heading: "手机与平板" } },
++        Component { ControlPage { section: "hardware"; heading: "硬件与电池" } },
++        Component { ControlPage { section: "storage"; heading: "存储空间" } },
++        Component { ControlPage { section: "tasks"; heading: "进程管理" } },
++        Component { ControlPage { section: "startup"; heading: "开机自启" } },
++        Component { ControlPage { section: "units"; heading: "后台服务" } },
++        Component { ControlPage { section: "packages"; heading: "软件包" } },
++        Component { ControlPage { section: "security"; heading: "安全与权限" } },
++        Component { ControlPage { section: "logs"; heading: "诊断日志" } },
++        Component { ControlPage { section: "backups"; heading: "配置与备份" } },
+
+         // Shell
+         Component {
+--- a/modules/nexus/navpane/NavLocations.qml
++++ b/modules/nexus/navpane/NavLocations.qml
+@@ -21,9 +21,21 @@
+             "灵动岛与暂存岛":"通知 复制 Agent 下载 输入法 中英文 音频 麦克风 音乐 暂存 文件 缩略图 回弹 动画",
+             "输入法":"拼音 rime fcitx5 字体 中英文 候选框 汉英释义 纠错 日期 短语",
+             "快捷键":"热键 键盘 组合键 快捷方式"}
+-        return !root.query || (p.label+" "+p.description+" "+(aliases[p.label] ?? "")).toLowerCase().includes(root.query)
++        return !root.query || (p.label+" "+p.description+" "+(p.aliases ?? "")+" "+(aliases[p.label] ?? "")).toLowerCase().includes(root.query)
+     })
+     onQueryChanged: contentY=-topMargin
++    Connections {
++        target: root.nState
++        function onCurrentPageIdxChanged(): void {
++            const item=list.itemAt(root.nState.currentPageIdx)
++            if (!item || !item.visible) return
++            if (item.y < root.contentY + root.topMargin)
++                root.contentY=Math.max(-root.topMargin,item.y-root.topMargin)
++            else if (item.y+item.height > root.contentY+root.height-root.bottomMargin)
++                root.contentY=Math.min(root.contentHeight-root.height+root.bottomMargin,
++                                       item.y+item.height-root.height+root.bottomMargin)
++        }
++    }
+
+     topMargin: Tokens.padding.large
+     bottomMargin: Tokens.padding.large
+--- /dev/null
++++ b/services/ProfileCycle.qml
+@@ -0,0 +1,21 @@
++pragma Singleton
++import QtQuick
++import Quickshell.Services.UPower
++
++QtObject {
++    readonly property int current: PowerProfiles.profile
++    readonly property bool performance: current === PowerProfile.Performance
++    readonly property bool saving: current === PowerProfile.PowerSaver
++    readonly property string title: performance ? "高性能" : saving ? "节能" : "平衡"
++    readonly property string icon: performance ? "rocket_launch" : saving ? "energy_savings_leaf" : "balance"
++
++    function nextProfile(profile: int, hasPerformance: bool): int {
++        if (profile === PowerProfile.PowerSaver) return PowerProfile.Balanced
++        if (profile === PowerProfile.Balanced && hasPerformance) return PowerProfile.Performance
++        return PowerProfile.PowerSaver
++    }
++
++    function cycle(): void {
++        PowerProfiles.profile = nextProfile(current, PowerProfiles.hasPerformanceProfile)
++    }
++}
+--- /dev/null
++++ b/services/InputStatus.qml
+@@ -0,0 +1,32 @@
++pragma Singleton
++import QtQuick
++import Quickshell
++import Quickshell.Io
++import Quickshell.Services.SystemTray
++import Caelestia
++import Caelestia.Config
++
++Singleton {
++    id: root
++    property string mode: "—"
++    readonly property bool integrated: GlobalConfig.bar.entries.values.some(i=>i.id==="statusIcons" && i.enabled)
++                                      && GlobalConfig.bar.statusIcons.values.some(i=>i.id==="kbLayout" && i.enabled)
++    function merged(id: string): bool {
++        return integrated && id.toLowerCase()==="fcitx"
++    }
++    function menu(win: var, x: int, y: int): void {
++        const item=SystemTray.items.values.find(i=>i.id.toLowerCase()==="fcitx" && i.hasMenu)
++        if (item && win) item.display(win,x,y)
++        else Toaster.toast("输入法","Fcitx 菜单暂不可用","keyboard")
++    }
++    function toggle(): void {
++        if (!change.running) change.running=true
++    }
++    Process {
++        id: change
++        command: ["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/control-center.py","toggle-ime"]
++        onExited: code=>{
++            if (code!==0) Toaster.toast("输入法","无法切换，请检查 Fcitx5","keyboard")
++        }
++    }
++}
+--- /dev/null
++++ b/modules/nexus/pages/ControlPage.qml
+@@ -0,0 +1,350 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Quickshell.Io
++import Caelestia.Config
++import qs.components
++import qs.components.controls
++import qs.services
++import qs.modules.nexus
++import qs.modules.nexus.common
++
++ColumnLayout {
++    id: root
++    required property NexusState nState
++    required property string section
++    required property string heading
++    property var rows: []
++    property string message
++    property bool failed
++    property bool busy
++    property string packageName
++    property var confirmation: null
++    property var pending: ({})
++    readonly property var filtered: {
++        const term = search.text.trim().toLowerCase()
++        if (!term) return rows
++        let result=[], group=null
++        for (const item of rows) {
++            if (item.group) group=item
++            else if ((item.title+" "+item.note+" "+(group?.group ?? "")).toLowerCase().includes(term)) {
++                if (group) result.push(group)
++                group=null
++                result.push(item)
++            }
++        }
++        return result
++    }
++    spacing: Tokens.spacing.medium
++    function choose(button, val, secret) {
++        if (button.target==="find-package") {
++            request({key:"find",value:val})
++            return
++        }
++        if (button.target==="cycle") {
++            ProfileCycle.cycle()
++            return
++        }
++        if (button.target) {
++            const idx=PageRegistry.pages.findIndex(p=>p.slug===button.target)
++            if (idx>=0) nState.currentPageIdx=idx
++            return
++        }
++        const data={key:button.key,value:val,secret:secret}
++        if (button.prompt) {
++            confirmation=button.prompt
++            pending=data
++        } else request(data)
++    }
++    function request(data) {
++        if (busy || job.running) return
++        if (section==="packages") {
++            if (data.key==="find") { packageName=data.value;search.clear() }
++            if (!data.key) packageName=""
++            data.value=packageName
++        }
++        confirmation=null
++        pending={}
++        busy=true
++        failed=false
++        message=""
++        job.payload=JSON.stringify(data)
++        job.received=false
++        job.stdinEnabled=true
++        job.running=true
++    }
++    function receive(result) {
++        busy=false
++        failed=!!result.error
++        message=result.error || result.message || ""
++        if (result.rows) {
++            if (root.section==="aether") search.clear()
++            const pos=root.section==="aether" || root.section==="packages" ? 0 : list.contentY-list.originY
++            rows=result.rows
++            Qt.callLater(()=>{list.contentY=list.originY+Math.max(0,Math.min(pos,list.contentHeight-list.height))})
++        }
++    }
++    Component.onCompleted: root.request({})
++    Timer {
++        interval: 15000
++        repeat: true
++        running: root.visible && root.section==="home" && !root.busy
++        onTriggered: root.request({})
++    }
++    Process {
++        id: job
++        property string payload
++        property bool received
++        command: ["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/control-center.py",root.section]
++        onStarted: {
++            write(payload+"\n")
++            payload=""
++            stdinEnabled=false
++        }
++        stdout: SplitParser {
++            onRead: data=>{
++                job.received=true
++                try { root.receive(JSON.parse(data)) }
++                catch(e) { root.receive({error:"无法解析返回内容"}) }
++            }
++        }
++        onExited: if (!received) root.receive({error:"操作未返回结果，请刷新核对"})
++    }
++    RowLayout {
++        Layout.fillWidth: true
++        StyledText {
++            Layout.fillWidth: true
++            text: root.heading
++            font: Tokens.font.title.large
++            elide: Text.ElideRight
++        }
++        StyledTextField {
++            id: search
++            visible: root.rows.length>12 && root.section!=="packages"
++            Layout.preferredWidth: Math.min(196,root.width*0.38)
++            verticalPadding: Tokens.padding.small
++            placeholderText: "筛选本页"
++            enabled: !root.confirmation
++            onTextEdited: list.positionViewAtBeginning()
++        }
++        IconButton {
++            icon: "refresh"
++            type: IconButton.Tonal
++            isRound: true
++            disabled: root.busy
++            onClicked: {search.clear();root.request({})}
++        }
++    }
++    RowLayout {
++        visible: root.busy || !!root.message || !!root.confirmation
++        Layout.fillWidth: true
++        StyledText {
++            Layout.fillWidth: true
++            textFormat: Text.PlainText
++            wrapMode: Text.Wrap
++            color: root.failed || root.confirmation ? Colours.palette.m3error : Colours.palette.m3primary
++            font: Tokens.font.body.small
++            text: root.confirmation || (root.busy ? "正在处理…" : root.message)
++        }
++        TextButton {
++            visible: !!root.confirmation
++            text: "取消"
++            type: TextButton.Tonal
++            onClicked: {root.confirmation=null;root.pending={}}
++        }
++        TextButton {
++            visible: !!root.confirmation
++            text: "确认"
++            onClicked: root.request(root.pending)
++        }
++    }
++    ListView {
++        id: list
++        Layout.fillHeight: true
++        Layout.fillWidth: true
++        clip: true
++        spacing: Tokens.spacing.extraSmall
++        enabled: !root.busy && !root.confirmation
++        model: root.filtered
++        boundsBehavior: Flickable.StopAtBounds
++        StyledText {
++            anchors.centerIn: parent
++            visible: !root.busy && !list.count && !root.failed
++            text: "没有匹配的项目"
++            font: Tokens.font.body.medium
++        }
++        delegate: Loader {
++            id: cell
++            required property var modelData
++            required property int index
++            readonly property var r: modelData
++            width: Math.min(list.width,Tokens.sizes.nexus.maxContentWidth)
++            x: (list.width-width)/2
++            sourceComponent: r.group ? groupHeading : entry
++            Component {
++                id: groupHeading
++                StyledText {
++                    topPadding: cell.index===0 ? Tokens.padding.small : Tokens.padding.large
++                    bottomPadding: Tokens.padding.small
++                    leftPadding: Tokens.padding.medium
++                    text: cell.r.group
++                    textFormat: Text.PlainText
++                    color: Colours.palette.m3primary
++                    font: Tokens.font.title.small
++                }
++            }
++            Component {
++                id: entry
++                ConnectedRect {
++                    id: card
++                    first: cell.index===0 || !!root.filtered[cell.index-1]?.group
++                    last: cell.index===root.filtered.length-1 || !!root.filtered[cell.index+1]?.group
++                    color: cell.r.hero ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainer
++                    implicitHeight: body.implicitHeight+Tokens.padding.medium*2
++                    property int amount: cell.r.slider?.num ?? 0
++                    ColumnLayout {
++                        id: body
++                        anchors.verticalCenter: parent.verticalCenter
++                        anchors.left: parent.left
++                        anchors.right: parent.right
++                        anchors.margins: Tokens.padding.large
++                        spacing: Tokens.spacing.small
++                        RowLayout {
++                            Layout.fillWidth: true
++                            spacing: Tokens.spacing.small
++                            Rectangle {
++                                visible: !!cell.r.swatch
++                                implicitWidth: 24
++                                implicitHeight: 24
++                                radius: 12
++                                color: cell.r.swatch || "transparent"
++                            }
++                            ColumnLayout {
++                                Layout.fillWidth: true
++                                Layout.minimumWidth: 40
++                                spacing: Tokens.spacing.extraSmall
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    text: cell.r.title
++                                    textFormat: Text.PlainText
++                                    font: cell.r.hero ? Tokens.font.title.medium : Tokens.font.body.medium
++                                    wrapMode: Text.Wrap
++                                }
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    visible: !!cell.r.note
++                                    text: cell.r.power ? cell.r.note+"  ·  "+ProfileCycle.title : cell.r.note
++                                    textFormat: Text.PlainText
++                                    color: Colours.palette.m3onSurfaceVariant
++                                    font: Tokens.font.body.small
++                                    wrapMode: Text.Wrap
++                                }
++                            }
++                            Repeater {
++                                model: cell.r.buttons
++                                TextButton {
++                                    required property var modelData
++                                    text: modelData.label
++                                    type: TextButton.Tonal
++                                    onClicked: {
++                                        const input=cell.r.slider ? String(card.amount) : (fields.item?.val ?? "")
++                                        root.choose(modelData,cell.r.package ?? input,fields.item?.pass ?? "")
++                                        if (cell.r.secret) fields.item.clearPassword()
++                                    }
++                                }
++                            }
++                        }
++                        Rectangle {
++                            visible: cell.r.percent!==undefined
++                            Layout.fillWidth: true
++                            implicitHeight: 6
++                            radius: 3
++                            color: Colours.palette.m3surfaceVariant
++                            Rectangle {
++                                height: parent.height
++                                radius: 3
++                                width: parent.width*Math.min(100,cell.r.percent ?? 0)/100
++                                color: Colours.palette.m3primary
++                            }
++                        }
++                        Loader {
++                            id: fields
++                            Layout.fillWidth: true
++                            active: !!(cell.r.editor || cell.r.input || cell.r.secret || cell.r.slider)
++                            visible: active
++                            sourceComponent: cell.r.editor ? editorField : cell.r.slider ? rangeField : textFields
++                        }
++                        Component {
++                            id: editorField
++                            Flickable {
++                                id: viewport
++                                readonly property string val: editor.text
++                                implicitHeight: Math.max(200,root.height-245)
++                                contentHeight: editor.height
++                                clip: true
++                                TextEdit {
++                                    id: editor
++                                    width: viewport.width
++                                    text: cell.r.editor ?? ""
++                                    textFormat: TextEdit.PlainText
++                                    font.family: "monospace"
++                                    font.pixelSize: 15
++                                    wrapMode: TextEdit.Wrap
++                                    selectByMouse: true
++                                    color: Colours.palette.m3onSurface
++                                    selectionColor: Colours.palette.m3primaryContainer
++                                    selectedTextColor: Colours.palette.m3onPrimaryContainer
++                                    onCursorRectangleChanged: {
++                                        const rect=cursorRectangle
++                                        if (rect.y<viewport.contentY) viewport.contentY=rect.y
++                                        else if (rect.y+rect.height>viewport.contentY+viewport.height)
++                                            viewport.contentY=rect.y+rect.height-viewport.height
++                                    }
++                                }
++                            }
++                        }
++                        Component {
++                            id: rangeField
++                            SliderRow {
++                                readonly property var spec: cell.r.slider
++                                first: true
++                                last: true
++                                label: String(spec.lo/spec.factor)+" – "+String(spec.hi/spec.factor)
++                                valueLabel: String(card.amount/spec.factor)+spec.unit
++                                icon: "tune"
++                                value: (card.amount-spec.lo)/(spec.hi-spec.lo)
++                                onMoved: v=>card.amount=Math.round(spec.lo+v*(spec.hi-spec.lo))
++                            }
++                        }
++                        Component {
++                            id: textFields
++                            RowLayout {
++                                readonly property string val: input.text
++                                readonly property string pass: password.text
++                                function clearPassword() { password.clear() }
++                                StyledTextField {
++                                    id: input
++                                    Layout.fillWidth: true
++                                    Layout.minimumWidth: 0
++                                    maximumLength: 128
++                                    placeholderText: cell.r.input || "手机号"
++                                    verticalPadding: Tokens.padding.small
++                                }
++                                StyledTextField {
++                                    id: password
++                                    visible: !!cell.r.secret
++                                    Layout.fillWidth: true
++                                    Layout.minimumWidth: 0
++                                    echoMode: TextInput.Password
++                                    placeholderText: "校园网密码"
++                                    verticalPadding: Tokens.padding.small
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
