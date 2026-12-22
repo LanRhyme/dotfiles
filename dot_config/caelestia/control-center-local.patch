@@ -1,0 +1,65 @@
+--- a/desktop-settings.py
++++ b/desktop-settings.py
+@@ -31,7 +31,7 @@
+     for rel,data in texts.items():
+         live=CFG/rel;source=SRC/rel
+         files=[source]
+-        if rel=='niri/cfg/rules.kdl':files.append(RB/'rules.kdl')
++        if rel in ('niri/cfg/rules.kdl','niri/cfg/keybinds.kdl','niri/cfg/autostart.kdl'):files.append(RB/Path(rel).name)
+         files.append(live)
+         old=live.read_bytes()
+         for f in files:
+--- a/island-events.py
++++ b/island-events.py
+@@ -332,7 +332,9 @@
+
+     def set(self,current):
+         self.busy=False
+-        if current is not None and self.previous is not None and self.previous!=current:send(ime=current)
++        if current!=self.previous:
++            send(imeState=("他" if current=="其他输入法" else current or "—"))
++            if current is not None and self.previous is not None:send(ime=current)
+         self.previous=current
+
+
+--- a/shell.json
++++ b/shell.json
+@@ -65,7 +65,37 @@
+       "showDate": false,
+       "showIcon": false,
+       "showSeconds": false
+-    }
++    },
++    "statusIcons": [
++      {
++        "id": "lockStatus",
++        "enabled": true
++      },
++      {
++        "id": "audio",
++        "enabled": false
++      },
++      {
++        "id": "microphone",
++        "enabled": false
++      },
++      {
++        "id": "kbLayout",
++        "enabled": true
++      },
++      {
++        "id": "network",
++        "enabled": true
++      },
++      {
++        "id": "bluetooth",
++        "enabled": true
++      },
++      {
++        "id": "battery",
++        "enabled": true
++      }
++    ]
+   },
+   "services": {
+     "weatherLocation": "宁波"
