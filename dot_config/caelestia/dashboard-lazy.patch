@@ -1,0 +1,18 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -171,13 +171,8 @@
+
+                         // Reuse visited tabs until the dashboard wrapper unloads.
+-                        // Preload local media and performance panes after the opening animation.
+-                        // Workbench and notifications remain lazy.
++                        // Loading earlier tabs on a timer moves the row under a restored page.
++                        // Only a selection or a live swipe should create another pane.
+                         active: false
+                         asynchronous: index !== view.currentIndex
+-                        Timer {
+-                            interval: 360 + 85 * paneLoader.index
+-                            running: !paneLoader.active && (paneLoader.modelData.component === mediaComponent || paneLoader.modelData.component === performanceComponent)
+-                            onTriggered: paneLoader.active = true
+-                        }
+                         readonly property bool requested: index === view.currentIndex
+                             || (view.moving && Math.abs(index - view.currentIndex) === 1)
