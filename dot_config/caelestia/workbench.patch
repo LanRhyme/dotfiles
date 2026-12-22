@@ -1,0 +1,327 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -36,9 +36,9 @@
+                 enabled: Config.dashboard.showPerformance
+             },
+             {
+-                component: weatherComponent,
+-                iconName: "cloud",
+-                text: Tr.tr("Weather"),
++                component: workbenchComponent,
++                iconName: "space_dashboard",
++                text: "工作台",
+                 enabled: Config.dashboard.showWeather
+             },
+             {
+@@ -155,7 +155,7 @@
+
+                         // Reuse visited tabs until the dashboard wrapper unloads.
+                         // Preload local media and performance panes after the opening animation.
+-                        // Weather and notifications remain lazy.
++                        // Workbench and notifications remain lazy.
+                         active: false
+                         asynchronous: index !== view.currentIndex
+                         Timer {
+@@ -201,9 +201,9 @@
+             }
+
+             Component {
+-                id: weatherComponent
+-
+-                WeatherTab {}
++                id: workbenchComponent
++
++                Workbench { id: bench; selected: root.screenState.dashboard && view.currentItem?.item === bench }
+             }
+
+             Component {
+--- /dev/null
++++ b/modules/dashboard/Workbench.qml
+@@ -0,0 +1,239 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Quickshell.Io
++import Caelestia.Config
++import qs.components
++import qs.services
++
++RowLayout {
++    id: root
++    required property bool selected
++    property var devices: []
++    property bool failed: false
++    readonly property var tools: ["Codex", "DSH", "Antigravity"]
++    readonly property var names: ["一加 15T", "一加平板 2 Pro", "红米 K60"]
++    readonly property bool available: WorkbenchTasks.counts.Codex !== undefined
++    readonly property int total: tools.reduce((sum, name) => sum + (WorkbenchTasks.counts[name] || 0), 0)
++    readonly property int online: devices.filter(d => d.online).length
++    readonly property bool awake: selected && visible
++    spacing: Tokens.spacing.medium
++
++    function refresh(): void {
++        if (!awake || query.running) return
++        query.received = false
++        query.running = true
++    }
++    onAwakeChanged: if (awake) Qt.callLater(refresh)
++    Component.onCompleted: Qt.callLater(refresh)
++    Timer {
++        interval: 30000
++        running: root.awake
++        repeat: true
++        onTriggered: root.refresh()
++    }
++    Process {
++        id: query
++        property bool received: false
++        command: ["/usr/bin/python", "-B", Quickshell.env("HOME") + "/.config/caelestia/workbench.py"]
++        stdout: SplitParser {
++            onRead: line => {
++                try {
++                    const rows = JSON.parse(line)
++                    if (!Array.isArray(rows) || rows.length !== 3) return
++                    root.devices = rows.map((d,i) => d.loading && root.devices[i]?.level >= 0
++                        ? Object.assign({}, d, {level: root.devices[i].level, charging: root.devices[i].charging}) : d)
++                    query.received = true
++                    root.failed = false
++                } catch (e) { root.failed = true }
++            }
++        }
++        onExited: code => { if (code || !received) { root.devices = []; root.failed = true } }
++    }
++
++    component Group: StyledRect {
++        id: group
++        required property bool ai
++        readonly property color accent: ai ? Colours.palette.m3primary : Colours.palette.m3tertiary
++        readonly property color tint: ai ? Colours.palette.m3primaryContainer : Colours.palette.m3tertiaryContainer
++        readonly property color ink: ai ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onTertiaryContainer
++        implicitWidth: (840 - root.spacing) / 2
++        implicitHeight: 320
++        Layout.fillWidth: true
++        color: Colours.tPalette.m3surfaceContainer
++        radius: Tokens.rounding.extraLarge
++        ColumnLayout {
++            anchors.fill: parent
++            anchors.margins: 14
++            spacing: 7
++            RowLayout {
++                Layout.fillWidth: true
++                Layout.leftMargin: 8
++                Layout.rightMargin: 4
++                Layout.preferredHeight: 42
++                spacing: 9
++                MaterialIcon {
++                    text: group.ai ? "auto_awesome" : "devices"
++                    color: group.accent
++                    fontStyle: Tokens.font.icon.medium
++                }
++                StyledText {
++                    text: group.ai ? "AI 任务" : "我的设备"
++                    font: Tokens.font.title.medium
++                    Layout.fillWidth: true
++                }
++                Rectangle {
++                    color: group.tint
++                    radius: height / 2
++                    implicitWidth: summary.implicitWidth + 22
++                    implicitHeight: 27
++                    StyledText {
++                        id: summary
++                        anchors.centerIn: parent
++                        color: group.ink
++                        text: group.ai ? (root.available ? root.total + " 项运行中" : "等待同步")
++                            : root.devices.length ? root.online + " / 3 在线" : root.failed ? "读取失败" : "检测中"
++                        font: Tokens.font.label.medium
++                    }
++                }
++                Rectangle {
++                    visible: !group.ai
++                    implicitWidth: 32
++                    implicitHeight: 32
++                    radius: 16
++                    color: mouse.containsMouse ? group.tint : "transparent"
++                    Accessible.role: Accessible.Button
++                    Accessible.name: "刷新设备"
++                    Accessible.onPressAction: root.refresh()
++                    MaterialIcon {
++                        anchors.centerIn: parent
++                        text: "refresh"
++                        color: group.accent
++                        RotationAnimator on rotation {
++                            running: root.awake && query.running
++                            from: 0; to: 360; duration: 950; loops: Animation.Infinite
++                        }
++                    }
++                    MouseArea {
++                        id: mouse
++                        anchors.fill: parent
++                        hoverEnabled: true
++                        cursorShape: Qt.PointingHandCursor
++                        onClicked: root.refresh()
++                    }
++                }
++            }
++
++            Repeater {
++                model: 3
++                delegate: Rectangle {
++                    id: card
++                    required property int index
++                    readonly property string title: (group.ai ? root.tools : root.names)[index]
++                    readonly property int count: WorkbenchTasks.counts[title] || 0
++                    readonly property var device: root.devices[index] ?? ({})
++                    readonly property int charge: device.level ?? -1
++                    readonly property bool live: group.ai ? count > 0 : !!device.online
++                    Layout.fillWidth: true
++                    Layout.fillHeight: true
++                    radius: Tokens.rounding.large
++                    color: live ? Qt.alpha(group.accent, 0.095) : Colours.tPalette.m3surfaceContainerHigh
++                    Behavior on color { ColorAnimation { duration: 220 } }
++                    RowLayout {
++                        anchors.fill: parent
++                        anchors.leftMargin: 15
++                        anchors.rightMargin: 17
++                        spacing: 14
++                        Rectangle {
++                            implicitWidth: 42
++                            implicitHeight: 42
++                            radius: 21
++                            color: card.live ? group.tint : Colours.tPalette.m3surfaceContainerHighest
++                            MaterialIcon {
++                                anchors.centerIn: parent
++                                fontStyle: Tokens.font.icon.medium
++                                text: group.ai ? ["code", "terminal", "orbit"][card.index]
++                                    : card.index === 1 ? "tablet_android" : "smartphone"
++                                color: card.live ? group.ink : Colours.palette.m3onSurfaceVariant
++                            }
++                        }
++                        ColumnLayout {
++                            Layout.fillWidth: true
++                            spacing: 3
++                            StyledText {
++                                text: card.title
++                                font: Tokens.font.body.builders.large.weight(Font.DemiBold).build()
++                            }
++                            StyledText {
++                                text: group.ai ? (WorkbenchTasks.recent[card.title] ?? (card.live ? "正在处理" : "暂无任务"))
++                                    : card.device.link ?? (root.failed ? "设备信息不可用" : "正在检测")
++                                color: Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.body.small
++                                Layout.fillWidth: true
++                                elide: Text.ElideRight
++                            }
++                        }
++                        RowLayout {
++                            visible: group.ai || card.charge < 0 && card.live
++                            spacing: 7
++                            Rectangle {
++                                id: statusDot
++                                implicitWidth: 7
++                                implicitHeight: 7
++                                radius: 4
++                                color: card.live ? group.accent : Colours.palette.m3outline
++                                SequentialAnimation on opacity {
++                                    running: root.awake && group.ai && card.live
++                                    loops: Animation.Infinite
++                                    NumberAnimation { from: 1; to: 0.32; duration: 800 }
++                                    NumberAnimation { from: 0.32; to: 1; duration: 800 }
++                                    onStopped: statusDot.opacity = 1
++                                }
++                            }
++                            StyledText {
++                                color: card.live ? group.accent : Colours.palette.m3onSurfaceVariant
++                                font: Tokens.font.label.large
++                                text: group.ai ? (!root.available ? "等待同步" : card.live ? card.count + " 项运行中" : "空闲") :
++                                    card.device.loading ? "读取中" : card.device.connected ? "电量未知" : card.live ? "在线" : "—"
++                            }
++                        }
++                        MaterialIcon {
++                            visible: !group.ai && !card.live
++                            text: root.devices.length ? "link_off" : "sync"
++                            color: Colours.palette.m3onSurfaceVariant
++                        }
++                        ColumnLayout {
++                            visible: !group.ai && card.charge >= 0
++                            spacing: 6
++                            RowLayout {
++                                Layout.alignment: Qt.AlignRight
++                                spacing: 2
++                                MaterialIcon { visible: !!card.device.charging; text: "bolt"; color: group.accent }
++                                StyledText {
++                                    text: card.charge + "%"
++                                    font: Tokens.font.label.large
++                                }
++                            }
++                            Rectangle {
++                                implicitWidth: 76
++                                implicitHeight: 6
++                                radius: 3
++                                color: Colours.palette.m3surfaceContainerHighest
++                                Rectangle {
++                                    radius: 3
++                                    height: parent.height
++                                    width: parent.width * Math.max(0, card.charge) / 100
++                                    color: card.charge <= 15 ? Colours.palette.m3error : group.accent
++                                    Behavior on width { NumberAnimation { duration: 330; easing.type: Easing.OutCubic } }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    Group { ai: true }
++    Group { ai: false }
++}
+--- a/modules/island/ActivityIsland.qml
++++ b/modules/island/ActivityIsland.qml
+@@ -31,6 +31,7 @@
+     }
+     property bool clipboardReady: false
+     property var counts: ({})
++    onCountsChanged: WorkbenchTasks.counts = counts
+     property string kind: ""
+     property string title: ""
+     property string detail: ""
+@@ -113,6 +114,7 @@
+         if (!event.counts) return
+         counts = event.counts
+         if (!event.agent || !event.action) return
++        WorkbenchTasks.note(event.agent, event.action)
+         const status = {start:"正在工作", done:"已完成", stopped:"已停止", ended:"本轮结束", error:"任务出错", blocked:"任务受阻"}
+         const icons = {start:"auto_awesome", done:"check_circle", stopped:"stop_circle", ended:"task_alt", error:"error", blocked:"pause_circle"}
+         flash("agent", icons[event.action] || "task_alt", event.agent,
+--- a/modules/nexus/pages/panels/DashboardPanel.qml
++++ b/modules/nexus/pages/panels/DashboardPanel.qml
+@@ -72,7 +72,8 @@
+
+         ToggleRow {
+             last: true
+-            text: Tr.tr("Weather")
++            text: "工作台"
++            subtext: "AI 任务与设备连接状态"
+             checked: Config.dashboard.showWeather
+             onToggled: GlobalConfig.dashboard.showWeather = checked
+         }
+--- /dev/null
++++ b/services/WorkbenchTasks.qml
+@@ -0,0 +1,15 @@
++pragma Singleton
++import QtQuick
++import Quickshell
++
++Singleton {
++    property var counts: ({})
++    property var recent: ({})
++
++    function note(agent: string, action: string): void {
++        const labels = {start: "启动", done: "完成", stopped: "停止", ended: "结束", error: "出错", blocked: "受阻"}
++        const copy = Object.assign({}, recent)
++        copy[agent] = Qt.formatTime(new Date(), "HH:mm") + "  " + (labels[action] ?? "更新")
++        recent = copy
++    }
++}
