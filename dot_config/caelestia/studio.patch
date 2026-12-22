@@ -1,0 +1,1024 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -203,7 +203,7 @@
+             Component {
+                 id: workbenchComponent
+
+-                Workbench { id: bench; selected: root.screenState.dashboard && view.currentItem?.item === bench }
++                Studio { id: bench; selected: root.screenState.dashboard && view.currentItem?.item === bench }
+             }
+
+             Component {
+--- /dev/null
++++ b/modules/dashboard/Studio.qml
+@@ -0,0 +1,154 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Quickshell.Wayland
++import Caelestia.Config
++import qs.components
++import qs.services
++import "studio" as UI
++
++Item {
++    id: root
++    required property bool selected
++    readonly property int page: StudioState.page
++    readonly property var quota: StudioState.stats.sources?.[0]?.quotas?.[0]
++    implicitWidth: 932
++    implicitHeight: 460
++    Binding {
++        target: QsWindow.window
++        property: "WlrLayershell.keyboardFocus"
++        when: root.selected && (root.page===1 || root.page===3) && QsWindow.window instanceof PanelWindow
++        value: WlrKeyboardFocus.OnDemand
++    }
++    function loadPage(): void {
++        if (!selected) return
++        StudioState.refresh()
++        if (page===0 || page===2) StudioState.loadStats()
++        fade.restart()
++    }
++    onSelectedChanged: Qt.callLater(loadPage)
++    onPageChanged: Qt.callLater(loadPage)
++    Component.onCompleted: Qt.callLater(loadPage)
++    Timer { running: root.selected && (root.page===0 || root.page===2); interval:90000; repeat:true; onTriggered:StudioState.loadStats() }
++    RowLayout {
++        anchors.left: parent.left
++        anchors.right: parent.right
++        height: 38
++        spacing: 7
++        Repeater {
++            model: ["总览","AI 协作","用量统计","设备管理"]
++            UI.Action {
++                required property int index
++                required property string modelData
++                text: modelData
++                glyph: ["space_dashboard","forum","monitoring","devices"][index]
++                active: root.page===index
++                onClicked: StudioState.page=index
++            }
++        }
++        Item { Layout.fillWidth:true }
++        StyledText {
++            font: Tokens.font.label.medium
++            color: Colours.palette.m3onSurfaceVariant
++            text: StudioState.pending ? StudioState.pending+" 组协作进行中" : "本地工作台"
++        }
++        UI.Action {
++            glyph:"refresh"
++            text: StudioState.computing ? "统计中" : "刷新"
++            subtle:true
++            onClicked: {
++                StudioState.refresh()
++                if (root.page===0 || root.page===2) StudioState.loadStats(true)
++                overview.refresh()
++            }
++        }
++    }
++    Item {
++        id: box
++        anchors.fill: parent
++        anchors.topMargin: 50
++        NumberAnimation { id: fade; target:box; property:"opacity"; from:.58; to:1; duration:190 }
++        Workbench {
++            id: overview
++            selected: root.selected && (root.page===0 || root.page===3)
++            visible: root.page===0
++            anchors.left: parent.left
++            anchors.right:parent.right
++            height: 326
++        }
++        RowLayout {
++            visible: root.page===0
++            anchors.bottom: parent.bottom
++            anchors.left:parent.left
++            anchors.right:parent.right
++            height:72
++            spacing:12
++            Repeater {
++                model:3
++                delegate: UI.Box {
++                    id: tile
++                    required property int index
++                    Layout.fillHeight:true
++                    Layout.fillWidth:true
++                    Layout.preferredWidth:1
++                    color: hover.containsMouse ? Colours.tPalette.m3surfaceContainerHigh : Colours.tPalette.m3surfaceContainer
++                    RowLayout {
++                        anchors.fill:parent
++                        anchors.margins:15
++                        spacing:12
++                        MaterialIcon {
++                            text: ["hourglass_top","token","send"][tile.index]
++                            color: Colours.palette.m3primary
++                            fontStyle: Tokens.font.icon.medium
++                        }
++                        ColumnLayout {
++                            Layout.fillWidth:true
++                            spacing:1
++                            StyledText {
++                                text: [("Codex · "+(root.quota?.name??"额度")), "今日 Token · Codex","AI 协作"][tile.index]
++                                color: Colours.palette.m3onSurfaceVariant
++                            }
++                            StyledText {
++                                font: Tokens.font.label.large
++                                text: [root.quota?"剩余 "+root.quota.remaining+"%":StudioState.computing?"读取中":"暂无快照",
++                                       StudioState.format(StudioState.stats.sources?.[0]?.today),
++                                       StudioState.pending ? StudioState.pending+" 组进行中" : "发起任务"][tile.index]
++                            }
++                        }
++                        MaterialIcon { text:"arrow_forward"; color: Colours.palette.m3onSurfaceVariant }
++                    }
++                    MouseArea {
++                        id:hover
++                        anchors.fill:parent
++                        hoverEnabled:true
++                        cursorShape:Qt.PointingHandCursor
++                        onClicked: StudioState.page=tile.index===2?1:2
++                    }
++                }
++            }
++        }
++        UI.Collab { anchors.fill:parent; visible:root.page===1; selected:root.selected && visible }
++        UI.Usage { anchors.fill:parent; visible:root.page===2 }
++        UI.Devices { anchors.fill:parent; visible:root.page===3; inventory:overview; selected:root.selected && visible }
++    }
++    Rectangle {
++        visible: StudioState.notice!==""
++        anchors.horizontalCenter:parent.horizontalCenter
++        anchors.top:parent.top
++        anchors.topMargin:41
++        color: Colours.palette.m3inverseSurface
++        radius:17
++        width: Math.min(root.width,message.implicitWidth+34)
++        height:36
++        StyledText {
++            id:message
++            anchors.centerIn:parent
++            width:parent.width-28
++            elide:Text.ElideMiddle
++            text: StudioState.notice
++            color: Colours.palette.m3inverseOnSurface
++        }
++        MouseArea { anchors.fill:parent; onClicked:StudioState.notice="" }
++    }
++}
+--- a/modules/dashboard/Workbench.qml
++++ b/modules/dashboard/Workbench.qml
+@@ -17,7 +17,7 @@
+     readonly property bool available: WorkbenchTasks.counts.Codex !== undefined
+     readonly property int total: tools.reduce((sum, name) => sum + (WorkbenchTasks.counts[name] || 0), 0)
+     readonly property int online: devices.filter(d => d.online).length
+-    readonly property bool awake: selected && visible
++    readonly property bool awake: selected
+     spacing: Tokens.spacing.medium
+
+     function refresh(): void {
+--- /dev/null
++++ b/modules/dashboard/studio/Action.qml
+@@ -0,0 +1,42 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Caelestia.Config
++import qs.components
++import qs.services
++
++Rectangle {
++    id: root
++    property string text: ""
++    property string glyph: ""
++    property bool active: false
++    property bool subtle: false
++    signal clicked()
++    implicitWidth: line.implicitWidth + (text ? 24 : 16)
++    implicitHeight: 34
++    radius: height / 2
++    color: active ? Colours.palette.m3primary : hit.containsMouse ? Colours.palette.m3secondaryContainer
++        : subtle ? "transparent" : Colours.palette.m3surfaceContainerHighest
++    readonly property color ink: active ? Colours.palette.m3onPrimary : hit.containsMouse ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++    opacity: enabled ? 1 : .45
++    scale: hit.pressed ? .96 : 1
++    Behavior on color { ColorAnimation { duration: 160 } }
++    Behavior on scale { NumberAnimation { duration: 140 } }
++    Accessible.role: Accessible.Button
++    Accessible.name: text || glyph
++    Accessible.onPressAction: if (enabled) clicked()
++    RowLayout {
++        id: line
++        anchors.centerIn: parent
++        spacing: 6
++        MaterialIcon { visible: !!root.glyph; text: root.glyph; color: root.ink }
++        StyledText { visible: !!root.text; text: root.text; color: root.ink; font: Tokens.font.label.medium }
++    }
++    MouseArea {
++        id: hit
++        anchors.fill: parent
++        hoverEnabled: true
++        cursorShape: Qt.PointingHandCursor
++        onClicked: root.clicked()
++    }
++}
+--- /dev/null
++++ b/modules/dashboard/studio/Box.qml
+@@ -0,0 +1,7 @@
++import QtQuick
++import Caelestia.Config
++import qs.services
++Rectangle {
++    radius: Tokens.rounding.extraLarge
++    color: Colours.tPalette.m3surfaceContainer
++}
+--- /dev/null
++++ b/modules/dashboard/studio/Collab.qml
+@@ -0,0 +1,315 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import Quickshell
++import QtQuick.Layouts
++import QtQuick.Controls.Basic as C
++import Caelestia.Config
++import qs.components
++import qs.services
++
++RowLayout {
++    id: root
++    required property bool selected
++    property string viewing: ""
++    property var detail: ({})
++    property int turn: 0
++    property double now: Date.now()/1000
++    property bool confirm: false
++    property bool stopCheck: false
++    readonly property var reply: detail.turns?.[turn] ?? ({})
++    readonly property var job: StudioState.jobs.find(j=>j.id===viewing)
++    readonly property var options: ["codex","agy","dsh"]
++    readonly property bool groupMode: ["review","discuss"].includes(StudioState.plan)
++    spacing:12
++
++    function elapsed(j): string {
++        const secs=Math.max(0,Math.floor((j.end||now)-j.start))
++        return secs>=3600?Math.floor(secs/3600)+" 时 "+Math.floor(secs%3600/60)+" 分":secs>=60?Math.floor(secs/60)+" 分 "+secs%60+" 秒":secs+" 秒"
++    }
++    function open(key): void {
++        confirm=false
++        stopCheck=false
++        detail=({})
++        viewing=key
++        turn=0
++        if (key) fetch.send({op:"detail",id:key})
++    }
++    function relay(resume): void {
++        StudioState.target=resume ? reply.target : (reply.target==="codex"?"agy":"codex")
++        StudioState.plan=resume?"continue":"single"
++        StudioState.parentId=resume?viewing:""
++        StudioState.replyIndex=turn
++        StudioState.project=detail.project
++        StudioState.draft=resume?"":"请复核下面的回复并给出补充意见。\n\n"+reply.reply.slice(0,11000)
++        if (!resume && reply.reply.length>11000) StudioState.show("已取前 11000 字，请核对再发")
++        open("")
++    }
++    onSelectedChanged: {
++        confirm=false
++        stopCheck=false
++        if (selected) { now=Date.now()/1000; if (viewing) fetch.send({op:"detail",id:viewing}) }
++    }
++    Timer { running:root.selected; repeat:true; interval:1000; onTriggered:root.now=Date.now()/1000 }
++    StudioCall {
++        id:fetch
++        onAnswer: obj=>{
++            if (obj.error) { StudioState.show(obj.error); return }
++            if (obj.id===root.viewing) {
++                if (!root.detail.id || root.detail.step!==obj.step) root.turn=obj.step
++                root.detail=obj
++            }
++        }
++    }
++    Connections {
++        target:StudioState
++        function onSubmitted(jobId: string): void { root.open(jobId) }
++        function onJobsChanged(): void {
++            if (root.selected && root.viewing) fetch.send({op:"detail",id:root.viewing})
++        }
++    }
++
++    Box {
++        Layout.preferredWidth:277
++        Layout.fillHeight:true
++        ColumnLayout {
++            anchors.fill:parent
++            anchors.margins:14
++            spacing:10
++            RowLayout {
++                StyledText { text:"协作记录"; font:Tokens.font.title.medium; Layout.fillWidth:true }
++                Action { text:"新建"; glyph:"add"; active:true; onClicked:{ root.open(""); if (!StudioState.draft) {StudioState.plan="single"; StudioState.parentId=""} } }
++            }
++            ListView {
++                Layout.fillHeight:true
++                Layout.fillWidth:true
++                model:StudioState.jobs
++                spacing:6
++                clip:true
++                delegate:Rectangle {
++                    id: row
++                    required property var modelData
++                    width:ListView.view.width
++                    height:82
++                    radius:16
++                    color:root.viewing===modelData.id?Colours.palette.m3secondaryContainer:hover.containsMouse?Colours.tPalette.m3surfaceContainerHighest:Colours.tPalette.m3surfaceContainerHigh
++                    ColumnLayout {
++                        anchors.fill:parent
++                        anchors.margins:11
++                        spacing:3
++                        RowLayout {
++                            StyledText {
++                                Layout.fillWidth:true
++                                font:Tokens.font.label.medium
++                                text: StudioState.plans[row.modelData.plan]+" · "+StudioState.labels[row.modelData.targets[row.modelData.step]]
++                                elide:Text.ElideRight
++                            }
++                            StyledText {
++                                color:row.modelData.status==="error"?Colours.palette.m3error:Colours.palette.m3primary
++                                text:StudioState.stages[row.modelData.status]??"未知"
++                            }
++                        }
++                        StyledText {
++                            text: (row.modelData.project.split("/").pop()||"独立目录")+"  ·  "+Qt.formatDateTime(new Date(row.modelData.start*1000),"MM/dd HH:mm")+"  ·  "+root.elapsed(row.modelData)
++                            elide:Text.ElideMiddle
++                            Layout.fillWidth:true
++                            color:Colours.palette.m3onSurfaceVariant
++                        }
++                    }
++                    MouseArea { id:hover; anchors.fill:parent; hoverEnabled:true; cursorShape:Qt.PointingHandCursor; enabled:!fetch.running; onClicked:root.open(row.modelData.id) }
++                }
++                ColumnLayout {
++                    visible:!StudioState.jobs.length
++                    anchors.centerIn:parent
++                    MaterialIcon { text:"forum"; fontStyle:Tokens.font.icon.large; Layout.alignment:Qt.AlignHCenter; color:Colours.palette.m3primary }
++                    StyledText { text:"还没有协作记录"; Layout.alignment:Qt.AlignHCenter }
++                    StyledText { text:"只展示从工作台发起的任务"; color:Colours.palette.m3onSurfaceVariant }
++                }
++            }
++        }
++    }
++    Box {
++        Layout.fillWidth:true
++        Layout.fillHeight:true
++        ColumnLayout {
++            visible:!root.viewing
++            enabled:!StudioState.sending
++            anchors.fill:parent
++            anchors.margins:16
++            spacing:8
++            RowLayout {
++                StyledText { text:"发起协作"; font:Tokens.font.title.medium; Layout.fillWidth:true }
++                Repeater {
++                    model:["single","discuss","review"]
++                    Action {
++                        required property string modelData
++                        text:StudioState.plans[modelData]
++                        active:StudioState.plan===modelData
++                        enabled:!root.confirm
++                        onClicked:{ StudioState.plan=modelData; StudioState.parentId="" }
++                    }
++                }
++            }
++            RowLayout {
++                visible:!root.groupMode
++                StyledText { text:StudioState.plan==="continue"?"继续追问":"接收方"; color:Colours.palette.m3onSurfaceVariant }
++                Repeater {
++                    model:root.options
++                    Action {
++                        required property string modelData
++                        text:StudioState.labels[modelData]
++                        enabled:!root.confirm && StudioState.plan!=="continue"
++                        active:StudioState.target===modelData
++                        onClicked:StudioState.target=modelData
++                    }
++                }
++            }
++            StyledText {
++                visible:root.groupMode
++                text: StudioState.plan==="discuss" ? "三端分别回答 → Codex 汇总三份回复  ·  4 次调用" : "Codex 草案 → Antigravity 审查 → DSH 测试建议  ·  3 次调用"
++                color:Colours.palette.m3primary
++                Layout.preferredHeight:34
++                verticalAlignment:Text.AlignVCenter
++            }
++            Field {
++                id: cwd
++                Layout.fillWidth:true
++                text:StudioState.project
++                placeholderText:"项目目录，如 ~/Projects/demo  ·  留空使用独立目录"
++                readOnly:root.confirm || StudioState.plan==="continue"
++                onTextEdited:StudioState.project=text
++            }
++            C.ScrollView {
++                Layout.fillWidth:true
++                Layout.fillHeight:true
++                clip:true
++                contentWidth:availableWidth
++                C.TextArea {
++                    id: editor
++                    text:StudioState.draft
++                    onTextChanged: if (text!==StudioState.draft) StudioState.draft=text
++                    readOnly:root.confirm
++                    placeholderText:"输入任务或粘贴需要复核的内容…"
++                    placeholderTextColor:Colours.palette.m3onSurfaceVariant
++                    font:Tokens.font.body.medium
++                    wrapMode:TextEdit.Wrap
++                    textFormat:TextEdit.PlainText
++                    selectByMouse:true
++                    color:Colours.palette.m3onSurface
++                    padding:15
++                    background:Rectangle {
++                        radius:15
++                        color:Colours.tPalette.m3surfaceContainerHigh
++                        border.width:editor.activeFocus?1:0
++                        border.color:Colours.palette.m3primary
++                    }
++                }
++            }
++            StyledText {
++                Layout.fillWidth:true
++                text:root.confirm ? "将发送上方内容，允许只读查看所选项目。跨端协作会传递回复并消耗额度。" : "Cospan 独立会话 · 仅只读 · 请勿发送密钥或隐私内容"
++                color:root.confirm?Colours.palette.m3primary:Colours.palette.m3onSurfaceVariant
++                wrapMode:Text.WordWrap
++            }
++            RowLayout {
++                StyledText { Layout.fillWidth:true; text:StudioState.draft.length+" / 12000"; color:Colours.palette.m3onSurfaceVariant }
++                Action {
++                    text:root.confirm?"返回编辑":"清空"
++                    subtle:true
++                    onClicked:{ if(root.confirm) root.confirm=false; else StudioState.draft="" }
++                }
++                Action {
++                    active:true
++                    glyph:root.confirm?"send":"preview"
++                    text:StudioState.sending?"正在派发":root.confirm?"确认发送":"检查并发送"
++                    enabled:StudioState.draft.trim().length>0 && StudioState.draft.length<=12000
++                    onClicked:{
++                        if(!root.confirm) { root.confirm=true; return }
++                        root.confirm=false
++                        StudioState.launch({op:"start",mode:StudioState.plan,target:StudioState.target,project:StudioState.project,message:StudioState.draft,parent:StudioState.parentId,index:StudioState.replyIndex})
++                    }
++                }
++            }
++        }
++        ColumnLayout {
++            visible:!!root.viewing
++            anchors.fill:parent
++            anchors.margins:16
++            spacing:9
++            RowLayout {
++                StyledText {
++                    Layout.fillWidth:true
++                    text:(root.detail.project?.split("/").pop()||"独立目录")+"  ·  "+(StudioState.stages[root.job?.status]??"正在读取")
++                    elide:Text.ElideMiddle
++                    font:Tokens.font.title.small
++                }
++                Repeater {
++                    model:root.detail.targets||[]
++                    Action {
++                        required property int index
++                        required property string modelData
++                        text: (index+1)+" "+StudioState.labels[modelData]
++                        active:index===root.turn
++                        enabled:index<=(root.detail.step??0)
++                        onClicked:root.turn=index
++                    }
++                }
++            }
++            C.ScrollView {
++                id: conversation
++                Layout.fillWidth:true
++                Layout.fillHeight:true
++                clip:true
++                contentWidth:availableWidth
++                Column {
++                    width:conversation.availableWidth
++                    spacing:10
++                    Rectangle {
++                        anchors.right:parent.right
++                        width:parent.width*.89
++                        height:question.implicitHeight+24
++                        radius:16
++                        color:Colours.palette.m3secondaryContainer
++                        StyledText {
++                            id:question
++                            x:13;y:12;width:parent.width-26
++                            text:root.detail.message??""
++                            color:Colours.palette.m3onSecondaryContainer
++                            wrapMode:Text.Wrap
++                        }
++                    }
++                    Rectangle {
++                        width:parent.width*.96
++                        height:answer.implicitHeight+26
++                        radius:16
++                        color:Colours.tPalette.m3surfaceContainerHigh
++                        TextEdit {
++                            id:answer
++                            x:13;y:13;width:parent.width-26
++                            text:root.reply.reply||root.detail.error|| (root.job?.status==="running"?"等待本轮回复…":StudioState.stages[root.job?.status]??"")
++                            color:Colours.palette.m3onSurface
++                            wrapMode:TextEdit.Wrap
++                            readOnly:true
++                            selectByMouse:true
++                            font:Tokens.font.body.medium
++                            textFormat:TextEdit.PlainText
++                            onTextChanged:conversation.contentItem.contentY=0
++                        }
++                    }
++                }
++            }
++            RowLayout {
++                Action { text:"返回编辑"; onClicked:root.open("") }
++                Item {Layout.fillWidth:true}
++                Action {
++                    visible:["running","interrupted"].includes(root.job?.status)
++                    text:root.stopCheck?"确认取消":"取消任务"
++                    enabled:!StudioState.sending
++                    onClicked:{ if(root.stopCheck) StudioState.launch({op:"cancel",id:root.viewing}); root.stopCheck=!root.stopCheck }
++                }
++                Action { visible:!!root.reply.reply; text:"复制"; onClicked:{ Quickshell.clipboardText=root.reply.reply; StudioState.show("已复制回复") } }
++                Action { visible:!!root.reply.resume; text:"追问"; enabled:!StudioState.draft; onClicked:root.relay(true) }
++                Action { visible:!!root.reply.reply; text:"转给其他 AI"; active:true; enabled:!StudioState.draft; onClicked:root.relay(false) }
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/modules/dashboard/studio/Devices.qml
+@@ -0,0 +1,137 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Caelestia.Config
++import qs.components
++import qs.services
++
++RowLayout {
++    id: root
++    required property var inventory
++    required property bool selected
++    property int current: 0
++    property string confirm: ""
++    property bool push: false
++    readonly property var device: inventory.devices[current]??({})
++    readonly property var ips:["100.86.48.103","100.107.36.2","100.127.72.106"]
++    spacing:12
++    function run(action): void {
++        if (action!=="ping" && confirm!==action) { confirm=action; return }
++        confirm=""
++        StudioState.operate({op:"device",index:current,action:action,path:path.text})
++    }
++    onSelectedChanged:confirm=""
++    Connections { target:StudioState; function onDeviceUpdated(): void { root.inventory.refresh() } }
++    ColumnLayout {
++        Layout.preferredWidth:308
++        Layout.maximumWidth:308
++        Layout.fillHeight:true
++        spacing:9
++        Repeater {
++            model:root.inventory.names
++            delegate: Box {
++                id:row
++                required property string modelData
++                required property int index
++                readonly property var info:root.inventory.devices[index]??({})
++                Layout.fillWidth:true
++                Layout.fillHeight:true
++                Layout.preferredHeight:1
++                color:index===root.current?Qt.alpha(Colours.palette.m3tertiary,.15):Colours.tPalette.m3surfaceContainer
++                border.color:Colours.palette.m3tertiary
++                border.width:index===root.current?1:0
++                RowLayout {
++                    anchors.fill:parent
++                    anchors.margins:18
++                    spacing:12
++                    MaterialIcon {
++                        fontStyle:Tokens.font.icon.large
++                        text:row.index===1?"tablet_android":"smartphone"
++                        color:row.info.online?Colours.palette.m3tertiary:Colours.palette.m3outline
++                    }
++                    ColumnLayout {
++                        Layout.fillWidth:true
++                        StyledText { text:row.modelData; font:Tokens.font.title.medium }
++                        StyledText { text:row.info.link??"正在检测"; color:Colours.palette.m3onSurfaceVariant }
++                        StyledText { text:root.ips[row.index]; color:Colours.palette.m3onSurfaceVariant }
++                    }
++                    StyledText { text:row.info.level>=0?row.info.level+"%":"—"; color:Colours.palette.m3tertiary }
++                }
++                MouseArea {
++                    anchors.fill:parent
++                    cursorShape:Qt.PointingHandCursor
++                    enabled:!StudioState.transferring
++                    onClicked:{root.current=row.index; root.confirm=""; path.clear()}
++                }
++            }
++        }
++    }
++    Box {
++        Layout.preferredWidth:590
++        Layout.fillWidth:true
++        Layout.fillHeight:true
++        ColumnLayout {
++            anchors.fill:parent
++            anchors.margins:20
++            spacing:10
++            RowLayout {
++                StyledText { text:root.inventory.names[root.current]; font:Tokens.font.title.medium; Layout.fillWidth:true }
++                MaterialIcon { text:root.device.charging?"battery_charging_full":"battery_full"; visible:root.device.level>=0; color:Colours.palette.m3tertiary }
++                StyledText { text:root.device.level>=0?(root.device.charging?"充电中  ":"电量  ")+root.device.level+"%":"电量未知" }
++            }
++            Rectangle {
++                Layout.fillWidth:true
++                implicitHeight:9
++                radius:5
++                color:Colours.palette.m3surfaceContainerHighest
++                Rectangle {
++                    height:parent.height
++                    radius:5
++                    width:parent.width*Math.max(0,root.device.level??0)/100
++                    color:Colours.palette.m3tertiary
++                    Behavior on width { NumberAnimation { duration:300 } }
++                }
++            }
++            StyledText { text:root.current===0?"远程端点  127.0.0.1:15555  ·  SSH 反向隧道":"远程端点  "+root.ips[root.current]+":5555"; color:Colours.palette.m3onSurfaceVariant }
++            RowLayout {
++                enabled:!StudioState.transferring
++                Action { text:"测试延迟"; glyph:"speed"; enabled:!!root.device.connected; onClicked:root.run("ping") }
++                Action { text:root.confirm==="reconnect"?"确认重连":"重连 ADB"; glyph:"sync"; onClicked:root.run("reconnect") }
++                Action { text:"刷新"; glyph:"refresh"; subtle:true; onClicked:root.inventory.refresh() }
++            }
++            Rectangle { Layout.fillWidth:true; implicitHeight:1; color:Colours.palette.m3outlineVariant }
++            RowLayout {
++                enabled:!StudioState.transferring
++                StyledText { text:"文件传输"; font:Tokens.font.title.medium; Layout.fillWidth:true }
++                Action { text:"接收到电脑"; active:!root.push; onClicked:{root.push=false;path.clear();root.confirm=""} }
++                Action { text:"发送至设备"; active:root.push; onClicked:{root.push=true;path.clear();root.confirm=""} }
++            }
++            Field {
++                id:path
++                Layout.fillWidth:true
++                placeholderText:root.push?"电脑文件路径，例如 ~/Downloads/demo.pdf":"设备 Download 中的文件名，含扩展名"
++                onTextEdited:root.confirm=""
++                enabled:!StudioState.transferring
++            }
++            StyledText {
++                text:root.push?"将复制到设备 Download 新目录，不覆盖旧文件":"将复制到电脑 ~/tmp 下的独立目录，USB 优先"
++                color:Colours.palette.m3onSurfaceVariant
++            }
++            RowLayout {
++                StyledText {
++                    Layout.fillWidth:true
++                    elide:Text.ElideRight
++                    text:StudioState.transferring?"正在执行…":!root.device.connected?"需要先连接 ADB":root.confirm?"请核对设备和操作":""
++                }
++                Action { visible:!!root.confirm; text:"取消"; subtle:true; onClicked:root.confirm="" }
++                Action {
++                    enabled:!!root.device.connected && !!path.text.trim() && !StudioState.transferring
++                    text:(["push","pull"].includes(root.confirm)?"确认":"")+(root.push?"发送":"接收")
++                    active:true
++                    glyph:root.push?"upload":"download"
++                    onClicked:root.run(root.push?"push":"pull")
++                }
++            }
++        }
++    }
++}
+--- /dev/null
++++ b/modules/dashboard/studio/Field.qml
+@@ -0,0 +1,24 @@
++import QtQuick
++import QtQuick.Controls.Basic
++import Caelestia.Config
++import qs.services
++
++TextField {
++    id: root
++    color: Colours.palette.m3onSurface
++    font: Tokens.font.body.small
++    placeholderTextColor: Colours.palette.m3onSurfaceVariant
++    selectionColor: Colours.palette.m3primaryContainer
++    selectedTextColor: Colours.palette.m3onPrimaryContainer
++    leftPadding: 14
++    rightPadding: 14
++    implicitHeight: 40
++    selectByMouse: true
++    maximumLength: 512
++    background: Rectangle {
++        radius: 14
++        color: Colours.tPalette.m3surfaceContainerHigh
++        border.width: root.activeFocus ? 1 : 0
++        border.color: Colours.palette.m3primary
++    }
++}
+--- /dev/null
++++ b/modules/dashboard/studio/Usage.qml
+@@ -0,0 +1,151 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Caelestia.Config
++import qs.components
++import qs.services
++
++RowLayout {
++    id: root
++    property int channel: 0
++    readonly property var dataList: StudioState.stats.sources || []
++    readonly property var source: dataList[channel] || ({})
++    readonly property var days: source.days || []
++    readonly property real peak: Math.max(1,...days)
++    readonly property real total: days.reduce((a,b)=>a+b,0)
++    spacing:12
++    ColumnLayout {
++        Layout.preferredWidth:326
++        Layout.maximumWidth:326
++        Layout.fillHeight:true
++        spacing:8
++        Repeater {
++            model:3
++            delegate: Box {
++                id: card
++                required property int index
++                readonly property var snapshot: root.dataList[index] ?? ({})
++                property int slot: 0
++                readonly property int count: snapshot.quotas?.length ?? 0
++                readonly property var quota: snapshot.quotas?.[slot % Math.max(1,count)]
++                Layout.fillHeight:true
++                Layout.fillWidth:true
++                Layout.preferredHeight:1
++                color: index===root.channel ? Qt.alpha(Colours.palette.m3primary,.14) : Colours.tPalette.m3surfaceContainer
++                border.width: index===root.channel ? 1:0
++                border.color: Qt.alpha(Colours.palette.m3primary,.58)
++                ColumnLayout {
++                    anchors.fill:parent
++                    anchors.margins:15
++                    spacing:5
++                    RowLayout {
++                        MaterialIcon { text:["code","terminal","orbit"][card.index]; color:Colours.palette.m3primary }
++                        StyledText { text:["Codex","DSH","Antigravity"][card.index]; font:Tokens.font.title.medium; Layout.fillWidth:true }
++                        StyledText { text:card.quota?card.quota.remaining+"% 剩余":"额度未知"; color:Colours.palette.m3primary }
++                    }
++                    Rectangle {
++                        Layout.fillWidth:true
++                        implicitHeight:6
++                        radius:3
++                        color:Colours.palette.m3surfaceContainerHighest
++                        visible:!!card.quota
++                        Rectangle {
++                            width:parent.width*(card.quota?.remaining??0)/100
++                            height:parent.height
++                            radius:3
++                            color:(card.quota?.remaining??100)<=15?Colours.palette.m3error:Colours.palette.m3primary
++                            Behavior on width { NumberAnimation {duration:320} }
++                        }
++                    }
++                    StyledText {
++                        text: card.quota ? card.quota.name+" · "+card.quota.reset+" 重置" :
++                              card.snapshot.stale ? "历史数据，今日用量未知" : "未提供可验证的剩余额度"
++                        color: Colours.palette.m3onSurfaceVariant
++                        Layout.fillWidth:true
++                        elide: Text.ElideRight
++                    }
++                    StyledText {
++                        text: card.snapshot.updated ? "快照  "+card.snapshot.updated + (card.count>1 ? "   ·   点击切换 "+(card.slot%card.count+1)+"/"+card.count : "") : StudioState.computing?"正在读取本地统计":"暂无本地记录"
++                        color:Colours.palette.m3onSurfaceVariant
++                    }
++                }
++                MouseArea { anchors.fill:parent; cursorShape:Qt.PointingHandCursor; onClicked: { if (root.channel===card.index && card.count>1) card.slot=(card.slot+1)%card.count; root.channel=card.index } }
++            }
++        }
++    }
++    Box {
++        Layout.preferredWidth:590
++        Layout.fillWidth:true
++        Layout.fillHeight:true
++        ColumnLayout {
++            anchors.fill:parent
++            anchors.margins:19
++            spacing:8
++            RowLayout {
++                StyledText { font:Tokens.font.title.medium; text:(root.source.name??"")+" · 近 7 天" }
++                Item { Layout.fillWidth:true }
++                StyledText { text:"今日  "+StudioState.format(root.source.today)+"   /   合计  "+StudioState.format(root.total || null); color:Colours.palette.m3primary }
++            }
++            RowLayout {
++                Layout.fillWidth:true
++                Layout.preferredHeight:146
++                Layout.maximumHeight:154
++                Repeater {
++                    model:7
++                    delegate: ColumnLayout {
++                        id: bar
++                        required property int index
++                        readonly property real n: root.days[index]??0
++                        Layout.fillWidth:true
++                        Layout.preferredWidth:78
++                        Layout.minimumWidth:70
++                        spacing:5
++                        Item { Layout.fillHeight:true }
++                        StyledText { text:StudioState.format(bar.n||null); Layout.alignment: Qt.AlignHCenter; font:Tokens.font.label.small }
++                        Rectangle {
++                            Layout.alignment:Qt.AlignHCenter
++                            implicitWidth:39
++                            implicitHeight:Math.max(4,94*bar.n/root.peak)
++                            radius:Math.min(9,height/2)
++                            color: !bar.n ? Colours.palette.m3outlineVariant : bar.index===6 ? Colours.palette.m3primary : Colours.palette.m3secondary
++                            Behavior on implicitHeight { NumberAnimation { duration:300; easing.type:Easing.OutCubic } }
++                        }
++                        StyledText { text:StudioState.stats.dates?.[bar.index]??""; Layout.alignment:Qt.AlignHCenter; color:Colours.palette.m3onSurfaceVariant }
++                    }
++                }
++            }
++            Rectangle { Layout.fillWidth:true; implicitHeight:1; color:Colours.palette.m3outlineVariant }
++            StyledText { text:"模型分布"; font:Tokens.font.label.large }
++            ListView {
++                Layout.preferredHeight:100
++                Layout.minimumHeight:65
++                Layout.fillHeight:true
++                Layout.fillWidth:true
++                clip:true
++                spacing:5
++                model:root.source.models||[]
++                delegate:RowLayout {
++                    id: m
++                    required property var modelData
++                    width:ListView.view.width
++                    height:26
++                    StyledText { text:m.modelData.name; elide:Text.ElideRight; Layout.preferredWidth:214 }
++                    Rectangle {
++                        Layout.fillWidth:true
++                        implicitHeight:6
++                        radius:3
++                        color:Colours.palette.m3surfaceContainerHighest
++                        Rectangle { height:parent.height; width:parent.width*m.modelData.value/Math.max(1,root.total); radius:3; color:Colours.palette.m3tertiary }
++                    }
++                    StyledText { text:StudioState.format(m.modelData.value); Layout.preferredWidth:80; horizontalAlignment: Text.AlignRight }
++                }
++            }
++            StyledText {
++                Layout.fillWidth:true
++                text:["Token 含缓存输入，按会话模型归类 · — 表示缺少记录","DSH 统计输入与输出，不代表余额 · — 表示缺少记录","来自 Pulse 本地索引与 CLI 账本 · — 表示缺少记录"][root.channel]
++                color:Colours.palette.m3onSurfaceVariant
++                elide: Text.ElideRight
++            }
++        }
++    }
++}
+--- a/modules/island/ActivityIsland.qml
++++ b/modules/island/ActivityIsland.qml
+@@ -72,6 +72,13 @@
+         }
+     }
+
++    Connections {
++        target: StudioState
++        function onAlert(name: string, status: string, icon: string): void {
++            root.flash("agent",icon,name,status,3000,3)
++        }
++    }
++
+     function power(plugged, percent) {
+         flash("power", plugged ? "bolt" : "battery_full", plugged ? "已接通电源" : "使用电池",
+               percent + "%", 1900, 1)
+--- a/modules/nexus/pages/panels/DashboardPanel.qml
++++ b/modules/nexus/pages/panels/DashboardPanel.qml
+@@ -73,7 +73,7 @@
+         ToggleRow {
+             last: true
+             text: "工作台"
+-            subtext: "AI 任务与设备连接状态"
++            subtext: "AI 协作、用量统计与设备管理"
+             checked: Config.dashboard.showWeather
+             onToggled: GlobalConfig.dashboard.showWeather = checked
+         }
+--- /dev/null
++++ b/services/StudioCall.qml
+@@ -0,0 +1,34 @@
++import QtQuick
++import Quickshell
++import Quickshell.Io
++
++Process {
++    id: root
++    property var request: ({})
++    property bool received: false
++    signal answer(var value)
++    command: ["/usr/bin/python", "-B", Quickshell.env("HOME")+"/.config/caelestia/studio.py"]
++    function send(value): void {
++        if (running) return
++        request = value
++        received = false
++        stdinEnabled = true
++        running = true
++    }
++    onStarted: {
++        write(JSON.stringify(request)+"\n")
++        stdinEnabled=false
++    }
++    stdout: SplitParser {
++        onRead: line => {
++            if (!line) return
++            root.received=true
++            try { root.answer(JSON.parse(line)) }
++            catch (e) { root.answer({error:"返回数据无效"}) }
++        }
++    }
++    onExited: {
++        if (!received) answer({error:"无法读取工作台服务"})
++        request = ({})
++    }
++}
+--- /dev/null
++++ b/services/StudioState.qml
+@@ -0,0 +1,84 @@
++pragma Singleton
++import QtQuick
++import Quickshell
++
++Singleton {
++    id: root
++    readonly property var labels: ({codex:"Codex",agy:"Antigravity",dsh:"DSH"})
++    readonly property var stages: ({running:"运行中",done:"已完成",attention:"需检查",error:"失败",canceled:"已取消",interrupted:"已中断"})
++    readonly property var plans: ({single:"单发",discuss:"三方讨论",review:"交叉审查","continue":"追问"})
++    property var jobs: []
++    property var stats: ({})
++    property double lastStats: 0
++    property string draft: ""
++    property string project: ""
++    property string target: "codex"
++    property string plan: "single"
++    property string parentId: ""
++    property int replyIndex: 0
++    property string notice: ""
++    property int page: 0
++    readonly property int pending: jobs.filter(j=>j.status==="running").length
++    readonly property bool sending: dispatch.running
++    readonly property bool computing: usage.running
++    readonly property bool transferring: device.running
++    signal alert(string name, string status, string icon)
++    signal submitted(string jobId)
++    signal deviceUpdated()
++    function format(n): string {
++        if (n===undefined || n===null) return "—"
++        return n>=1e9 ? (n/1e9).toFixed(2)+"B" : n>=1e6 ? (n/1e6).toFixed(2)+"M" : n>=1000 ? (n/1000).toFixed(1)+"K" : String(n)
++    }
++    function refresh(): void { check.send({op:"list"}) }
++    function loadStats(force=false): void {
++        if (force || Date.now()-lastStats>60000) usage.send({op:"stats"})
++    }
++    function show(s): void { notice=s; hide.restart() }
++    function launch(req): void { dispatch.send(req) }
++    function operate(req): void { device.send(req) }
++    Timer { id: hide; interval: 5500; onTriggered: root.notice="" }
++    Timer { repeat:true; running:root.pending>0; interval:3500; onTriggered:root.refresh() }
++    Component.onCompleted: refresh()
++    StudioCall {
++        id: check
++        onAnswer: obj => {
++            if (obj.error) { root.show(obj.error); return }
++            for (const j of obj.jobs) {
++                const old = root.jobs.find(p=>p.id===j.id)
++                if (old?.status==="running" && j.status!=="running")
++                    root.alert(root.labels[j.targets[j.step]],root.plans[j.plan]+" · "+root.stages[j.status],j.status==="done"?"task_alt":"info")
++            }
++            if (JSON.stringify(root.jobs)!==JSON.stringify(obj.jobs)) root.jobs=obj.jobs
++        }
++    }
++    StudioCall {
++        id: usage
++        onAnswer: obj => {
++            if (obj.error) { root.show(obj.error); return }
++            root.stats=obj
++            root.lastStats=Date.now()
++        }
++    }
++    StudioCall {
++        id: dispatch
++        onAnswer: obj => {
++            if (obj.error) { root.show(obj.error); return }
++            if (obj.id) {
++                root.draft=""
++                root.parentId=""
++                root.plan="single"
++                root.submitted(obj.id)
++            }
++            root.show(obj.notice || "已提交，结果将在协作记录中显示")
++            later.restart()
++        }
++    }
++    Timer { id: later; interval: 500; onTriggered: root.refresh() }
++    StudioCall {
++        id: device
++        onAnswer: obj => {
++            root.show(obj.error || obj.notice)
++            root.deviceUpdated()
++        }
++    }
++}
