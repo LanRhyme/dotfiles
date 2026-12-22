@@ -1,0 +1,82 @@
+--- a/modules/bar/components/StatusIcons.qml
++++ b/modules/bar/components/StatusIcons.qml
+@@ -140,5 +140,5 @@
+                         MaterialIcon {
+                             animate: true
+-                            text: Nmcli.activeEthernet ? "cable" : Nmcli.active ? Icons.getNetworkIcon(Nmcli.active.strength ?? 0) : "wifi_off"
++                            text: Nmcli.primaryEthernet ? "cable" : Nmcli.active ? Icons.getNetworkIcon(Nmcli.active.strength ?? 0) : Nmcli.primaryWifi ? "wifi" : "wifi_off"
+                             color: root.colour
+                         }
+--- a/modules/bar/popouts/Content.qml
++++ b/modules/bar/popouts/Content.qml
+@@ -44,5 +44,5 @@
+             sourceComponent: Network {
+                 popouts: root.popouts
+-                view: Nmcli.activeEthernet ? "ethernet" : "wireless"
++                view: Nmcli.primaryEthernet ? "ethernet" : "wireless"
+             }
+         }
+--- a/services/Nmcli.qml
++++ b/services/Nmcli.qml
+@@ -36,4 +36,42 @@
+     readonly property list<EthernetDevice> ethernetDevices: []
+     readonly property EthernetDevice activeEthernet: ethernetDevices.find(d => d.connected) ?? null
++    // Carrier also includes local-only USB links. Keep adapter management separate
++    // from the default uplink that NetworkManager selects for the status bar.
++    property string primaryType: ""
++    readonly property bool primaryEthernet: primaryType === "802-3-ethernet"
++    readonly property bool primaryWifi: primaryType === "802-11-wireless"
++
++    Process {
++        id: primaryQuery
++        command: ["busctl", "--system", "--json=short", "--timeout=3s", "get-property",
++                  "org.freedesktop.NetworkManager", "/org/freedesktop/NetworkManager",
++                  "org.freedesktop.NetworkManager", "PrimaryConnectionType"]
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const value = JSON.parse(text).data;
++                    if (typeof value === "string") root.primaryType = value;
++                } catch (e) {
++                    // Keep the last selection through a transient D-Bus failure.
++                }
++            }
++        }
++        onExited: code => {
++            if (code !== 0 && !primaryRefresh.running) {
++                primaryRefresh.interval = 5000;
++                primaryRefresh.start();
++            }
++        }
++    }
++
++    Timer {
++        id: primaryRefresh
++        interval: 180
++        onTriggered: {
++            if (primaryQuery.running) restart();
++            else primaryQuery.running = true;
++        }
++    }
++
+     // True when at least one wired device has a carrier (cable plugged in).
+     // nmcli reports "unavailable" for ethernet NICs with no link, so we treat
+@@ -1388,4 +1426,6 @@
+
+     function refreshOnConnectionChange(): void {
++        primaryRefresh.interval = 180;
++        primaryRefresh.restart();
+         getNetworks(networks => {
+             const newActive = root.active;
+@@ -1428,4 +1468,5 @@
+
+     Component.onCompleted: {
++        primaryQuery.running = true;
+         getWifiStatus(() => {});
+         getNetworks(() => {});
+@@ -1720,4 +1761,5 @@
+         onTriggered: {
+             monitorProc.running = true;
++            primaryRefresh.restart();
+         }
+     }
