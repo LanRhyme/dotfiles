@@ -1,5 +1,5 @@
 [Unit]
-Description=ADB Auto-Connect over Tailscale (K60 & OnePlus Pad)
+Description=ADB Auto-Connect over Tailscale (K60, OnePlus Pad, OnePlus 15T)
 After=network.target tailscaled.service
 
 [Service]
