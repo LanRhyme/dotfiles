@@ -57,7 +57,7 @@ proxy_alive() { nc -z -w 2 "$PROXY_HOST" "$PROXY_PORT" >/dev/null 2>&1; }
 
 control_reachable() {
     local code
-    code=$(curl -x "http://${PROXY_HOST}:${PROXY_PORT}" -s -o /dev/null --max-time 8 \
+    code=$(curl -q --noproxy "" -x "http://${PROXY_HOST}:${PROXY_PORT}" -s -o /dev/null --max-time 8 \
         -w '%{http_code}' https://controlplane.tailscale.com/ 2>/dev/null)
     [[ "$code" =~ ^[1-5][0-9][0-9]$ ]]
 }
@@ -72,7 +72,7 @@ is_online() {
 
 # 0 = 判定失联，1 = 正常或不该干预
 wedged() {
-    local json state online text fails
+    local json state online fails
 
     json=$(timeout 10 tailscale status --json 2>/dev/null) || {
         log_throttled unreadable "读不到 tailscale 状态，本轮跳过"
@@ -82,14 +82,13 @@ wedged() {
     # 用户主动 down、未登录、停止等情况一律不干预
     [[ "$state" == "Running" ]] || return 1
 
-    # 注意：不能用 jq 的 `// true`，该运算符会把 false 当空值吞掉
+    # 过期的拨号日志和单个对端离线都不能作为本机断线的依据
     online=$(jq -r '.Self.Online' <<<"$json")
-    [[ "$online" == "false" ]] && return 0
-
-    text=$(timeout 10 tailscale status 2>/dev/null)
-    grep -q "Unable to connect to the Tailscale coordination server" <<<"$text" && return 0
-
-    fails=$(journalctl -u tailscaled --since "-3min" --no-pager 2>/dev/null \
+    [[ "$online" == "false" ]] || return 1
+    if jq -e 'any(.Health[]?; test("Unable to connect to the Tailscale coordination server";"i"))' <<<"$json" >/dev/null; then
+        return 0
+    fi
+    fails=$(journalctl -b -u tailscaled --since "-3min" --no-pager 2>/dev/null \
         | grep -c "controlhttp: failed dialing" || true)
     [[ "${fails:-0}" -ge 6 ]] && return 0
 
@@ -97,7 +96,7 @@ wedged() {
 }
 
 heal() {
-    local now last=0 out i
+    local now last=0 i
 
     now=$(date +%s)
     if [[ -r "$STAMP" ]]; then
@@ -122,16 +121,19 @@ heal() {
         return 1
     fi
 
+    # 校园网登录、用户主动断开或代理恢复都可能发生在探测期间
+    wedged || return 1
+    [[ "$(nmcli networking connectivity 2>/dev/null)" == "full" ]] || return 1
     reset_throttle proxy
     reset_throttle control
     reset_throttle anomaly
 
     log "确认控台失联，执行 tailscale down/up 自愈"
     notify "Tailscale 自愈中" "控台失联，正在重连"
-    timeout 20 tailscale down >/dev/null 2>&1
-    sleep 3
-    out=$(timeout 45 tailscale up 2>&1)
-    [[ -n "$out" ]] && log "tailscale up 返回: $out"
+    timeout 20 tailscale down >/dev/null 2>&1 || return 1
+    if ! timeout 45 tailscale up >/dev/null 2>&1; then
+        log "重连命令未成功，请检查当前登录状态"
+    fi
     printf '%s' "$now" >"$STAMP" 2>/dev/null || true
 
     # 重注册通常要 15-40 秒才落到 netmap，别急着下结论
@@ -165,14 +167,19 @@ main() {
     fi
 
     log "启动 间隔=${CHECK_INTERVAL}s 连续阈值=${STREAK_NEED} 冷却=${COOLDOWN}s 同类日志节流=${LOG_EVERY}s"
-    local streak=0
+    local streak=0 event="" wait_for until_time deadline
+    # 监听无线接口的激活与漫游；定时检查仍作为后备
+    exec 8< <(LC_ALL=C nmcli monitor)
     while true; do
+        wait_for=$CHECK_INTERVAL
         if wedged; then
             streak=$((streak + 1))
             log_throttled anomaly "检测到异常（连续 ${streak}/${STREAK_NEED}）"
             if ((streak >= STREAK_NEED)); then
-                heal
+                ( flock -n 9 && heal ) 9>"$STATE_DIR/tailscale-link.lock"
                 streak=0
+            else
+                wait_for=15
             fi
         else
             if ((streak > 0)); then
@@ -181,7 +188,26 @@ main() {
             fi
             streak=0
         fi
-        sleep "$CHECK_INTERVAL"
+        until_time=$((SECONDS + wait_for))
+        deadline=$((SECONDS + CHECK_INTERVAL + 12))
+        while (( SECONDS < until_time )); do
+            if IFS= read -r -t "$((until_time-SECONDS))" -u 8 event; then
+                case "$event" in
+                    wlan0:*|*"connectivity is now"*|*"primary connection"*)
+                        streak=0
+                        until_time=$((SECONDS + 12))
+                        (( until_time > deadline )) && until_time=$deadline
+                        ;;
+                esac
+            elif (( $? == 1 )); then
+                # NetworkManager 重启时避免空读占满 CPU
+                sleep 12
+                exec 8< <(LC_ALL=C nmcli monitor)
+                break
+            else
+                break
+            fi
+        done
     done
 }
 
