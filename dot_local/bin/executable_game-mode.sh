@@ -10,7 +10,6 @@ STATE="${XDG_RUNTIME_DIR:-/tmp}/game-mode.frozen"
 # 故意不含 Zen 浏览器与 Steam: 前者是当前对话界面, 后者是游戏父进程, 冻了会一起出事
 TARGETS=(
 	"Antigravity 语言服务器|/opt/Antigravity/resources/bin/language_server"
-	"桌宠 slugcatpet|slugcatpet"
 	"Bettbox|Bettbox"
 )
 
