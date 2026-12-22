@@ -1,0 +1,89 @@
+--- a/modules/utilities/cards/RecordingList.qml
++++ b/modules/utilities/cards/RecordingList.qml
+@@ -4,6 +4,7 @@
+ import QtQuick.Layouts
+ import Quickshell
+ import Quickshell.Widgets
++import Quickshell.Io
+ import Caelestia.Config
+ import Caelestia.I18n
+ import Caelestia.Models
+@@ -21,6 +22,39 @@
+
+     spacing: 0
+
++    Process {
++        id: fileAction
++
++        property string operation: ""
++        property string filePath: ""
++        readonly property bool busy: running || closeAfterCopy.running
++
++        function run(action: string, path: string): void {
++            if (busy) return;
++            operation = action;
++            filePath = path;
++            command = [...Recorder.helper, action, path];
++            running = true;
++        }
++
++        onExited: (code, status) => {
++            if (code !== 0 || status !== 0) return;
++            if (operation === "copy-file") closeAfterCopy.start();
++            else root.closePanel();
++        }
++    }
++
++    function closePanel(): void {
++        root.screenState.utilities = false;
++        root.screenState.sidebar = false;
++    }
++
++    Timer {
++        id: closeAfterCopy
++        interval: 320
++        onTriggered: root.closePanel()
++    }
++
+     WrapperMouseArea {
+         Layout.fillWidth: true
+
+@@ -87,6 +121,10 @@
+                 Layout.fillWidth: true
+                 Layout.rightMargin: Tokens.spacing.extraSmall
+                 text: {
++                    if (closeAfterCopy.running && fileAction.filePath === recording.modelData.path)
++                        return "已复制录屏文件";
++                    if (copyButton.hovered) return "复制录屏文件";
++                    if (folderButton.hovered) return "打开所在文件夹";
+                     const time = recording.baseName;
+                     const matches = time.match(/^recording_(\d{4})(\d{2})(\d{2})_(\d{2})-(\d{2})-(\d{2})/);
+                     if (!matches)
+@@ -113,13 +151,22 @@
+             }
+
+             IconButton {
++                id: copyButton
++                readonly property bool copied: closeAfterCopy.running && fileAction.filePath === recording.modelData.path
++                icon: copied ? "check" : "content_copy"
++                type: IconButton.Text
++                Accessible.name: "复制录屏文件"
++                disabled: fileAction.busy
++                onClicked: fileAction.run("copy-file", recording.modelData.path)
++            }
++
++            IconButton {
++                id: folderButton
+                 icon: "folder"
+                 type: IconButton.Text
+-                onClicked: {
+-                    root.screenState.utilities = false;
+-                    root.screenState.sidebar = false;
+-                    Quickshell.execDetached([...GlobalConfig.general.apps.explorer, recording.modelData.path]);
+-                }
++                Accessible.name: "打开所在文件夹"
++                disabled: fileAction.busy
++                onClicked: fileAction.run("reveal", recording.modelData.path)
+             }
+
+             IconButton {
