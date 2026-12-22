@@ -1,0 +1,113 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -15,6 +15,18 @@
+     required property ScreenState screenState
+     required property FileDialog facePicker
+
++    // Restoring a tab or preloading panes to its left changes x without a user switch.
++    property bool animateTabs: false
++    property int shownTab: -1
++    readonly property int requestedTab: screenState.dashboardTab
++    function selectTab(): void {
++        if (shownTab === requestedTab) return;
++        animateTabs = shownTab >= 0;
++        shownTab = requestedTab;
++    }
++    onRequestedTabChanged: selectTab()
++    Component.onCompleted: selectTab()
++
+     readonly property var dashboardTabs: {
+         const allTabs = [
+             {
+@@ -69,6 +81,8 @@
+         nonAnimWidth: root.nonAnimWidth - anchors.margins * 2
+         screenState: root.screenState
+         tabs: root.dashboardTabs
++        selectedTab: root.shownTab
++        animateTabs: root.animateTabs
+     }
+
+     Item {
+@@ -84,7 +98,7 @@
+         Flickable {
+             id: view
+
+-            readonly property int currentIndex: root.screenState.dashboardTab
++            readonly property int currentIndex: root.shownTab
+             readonly property Item currentItem: {
+                 CUtils.dependency(repeater.count); // Trigger update on count change
+                 return repeater.itemAt(currentIndex);
+@@ -111,6 +125,8 @@
+                 else if (x < -currentItem.implicitWidth / 2)
+                     root.screenState.dashboardTab = Math.max(root.screenState.dashboardTab - 1, 0);
+             }
++
++            onDragStarted: root.animateTabs = true
+
+             onDragEnded: {
+                 if (!currentItem)
+@@ -215,16 +231,19 @@
+             }
+
+             Behavior on contentX {
++                enabled: root.animateTabs
+                 Anim {}
+             }
+         }
+     }
+
+     Behavior on implicitWidth {
++        enabled: root.animateTabs
+         Anim {}
+     }
+
+     Behavior on implicitHeight {
++        enabled: root.animateTabs
+         Anim {}
+     }
+ }
+--- a/modules/dashboard/Tabs.qml
++++ b/modules/dashboard/Tabs.qml
+@@ -15,6 +15,10 @@
+     required property real nonAnimWidth
+     required property ScreenState screenState
+     required property var tabs
++    required property int selectedTab
++    required property bool animateTabs
++    property bool ready: false
++    Component.onCompleted: ready = true
+
+     readonly property alias count: bar.count
+
+@@ -28,8 +32,8 @@
+         anchors.top: parent.top
+         anchors.topMargin: Tokens.sizes.dashboard.tabIndicatorSpacing
+
+-        currentIndex: root.screenState.dashboardTab
+-        onCurrentIndexChanged: root.screenState.dashboardTab = currentIndex
++        currentIndex: root.selectedTab
++        onCurrentIndexChanged: if (currentIndex >= 0 && root.ready) root.screenState.dashboardTab = currentIndex
+
+         implicitHeight: contentHeight
+         background: null
+@@ -90,10 +94,12 @@
+         }
+
+         Behavior on x {
++            enabled: root.animateTabs
+             Anim {}
+         }
+
+         Behavior on implicitWidth {
++            enabled: root.animateTabs
+             Anim {}
+         }
+     }
+@@ -165,6 +171,7 @@
+                 fontStyle: Tokens.font.icon.medium
+
+                 Behavior on fill {
++                    enabled: root.animateTabs
+                     Anim {
+                         type: Anim.DefaultEffects
+                     }
