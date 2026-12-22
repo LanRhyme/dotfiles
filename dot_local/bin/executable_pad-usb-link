@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# 只在这台主机发现指定平板的 USB ADB 时设置本地链路
+set -uo pipefail
+serial=c84b9192
+profile=OPD2413-USB-local
+manual=${XDG_RUNTIME_DIR:?}/pad-usb-link.mtp
+tablet() { timeout 8 adb -s "$serial" shell "$@"; }
+prepare_profile() {
+    local mac uuid old
+    mac=$(tablet "su -c 'cat /config/usb_gadget/g1/functions/rndis.rndis/host_addr'" | tr -d '\000\r\n') || return 1
+    [[ $mac =~ ^([a-fA-F0-9]{2}:){5}[a-fA-F0-9]{2}$ && $mac != 00:00:00:00:00:00 ]] || return 1
+    uuid=$(nmcli -g connection.uuid connection show "$profile" 2>/dev/null)
+    if [[ -n $uuid ]]; then
+        old=$(nmcli -g 802-3-ethernet.mac-address connection show uuid "$uuid" | tr -d '\\')
+        [[ ${old,,} == "${mac,,}" ]] || nmcli connection modify --temporary uuid "$uuid" 802-3-ethernet.mac-address "$mac" || return 1
+    else
+        nmcli connection add save no type ethernet ifname '*' con-name "$profile" \
+            connection.autoconnect-priority 100 match.driver rndis_host \
+            802-3-ethernet.mac-address "$mac" ipv4.method auto ipv4.never-default yes \
+            ipv4.ignore-auto-dns yes ipv4.ignore-auto-routes yes ipv6.method disabled || return 1
+    fi
+}
+setup_usb() {
+    local devices mode
+    devices=$(timeout 6 adb devices -l) || return 1
+    grep -Eq "^$serial[[:space:]]+device .*model:OPD2413( |$)" <<<"$devices" || return 1
+    mode=$(tablet getprop sys.usb.state | tr -d '\r') || return 1
+    case "$mode" in
+        mtp,adb|adb|rndis,adb) ;;
+        *) return 1 ;;
+    esac
+    prepare_profile || return 1
+    if [[ $mode != rndis,adb ]]; then
+        tablet "su -c 'svc usb setFunctions rndis'" || :
+        sleep 5
+    fi
+    [[ $(tablet getprop sys.usb.state | tr -d '\r') == rndis,adb ]] || return 1
+    echo "OPD2413 USB network ready"
+}
+present() {
+    local f id
+    for f in /sys/bus/usb/devices/*/serial; do
+        if [[ -r $f ]] && read -r id <"$f" && [[ $id == "$serial" ]]; then
+            usb=${f%/serial}
+            return 0
+        fi
+    done
+    return 1
+}
+case ${1:-watch} in
+    mtp) adb devices -l | grep -Eq "^$serial[[:space:]]+device .*model:OPD2413( |$)" || exit 1
+         present || exit 1
+         echo switching >"$manual"
+         tablet "su -c 'svc usb setFunctions mtp'" || :
+         for i in {1..12}; do
+             sleep 1
+             if present && [[ $(tablet getprop sys.usb.state 2>/dev/null) == mtp,adb ]]; then
+                 cat "$usb/devnum" >"$manual"
+                 exit 0
+             fi
+         done
+         rm -f "$manual"; exit 1 ;;
+    on) rm -f "$manual"; systemctl --user restart pad-usb-link.service; exit ;;
+    watch) ;;
+    *) exit 2 ;;
+esac
+while true; do
+    if present; then
+        if [[ -f $manual ]]; then
+            stamp=$(cat "$manual")
+            if [[ $stamp == "$(cat "$usb/devnum")" ]] || { [[ $stamp == switching ]] && (( $(date +%s) - $(stat -c %Y "$manual") < 30 )); }; then
+                sleep 2
+                continue
+            fi
+            rm -f "$manual"
+        fi
+        if setup_usb; then
+            # 等待 USB 设备重新枚举，文件传输模式由手动标记保留
+            current=$(cat "$usb/devnum")
+            while present && [[ $(cat "$usb/devnum") == "$current" ]]; do sleep 2; done
+        else
+            sleep 10
+        fi
+    fi
+    sleep 2
+done

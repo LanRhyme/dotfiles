@@ -1,0 +1,11 @@
+[Unit]
+Description=OnePlus Pad local USB link for Tailscale
+After=adb-autoconnect.service
+
+[Service]
+ExecStart=%h/.local/bin/pad-usb-link
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
