@@ -1,0 +1,62 @@
+--- a/modules/dashboard/studio/Devices.qml
++++ b/modules/dashboard/studio/Devices.qml
+@@ -10,6 +10,22 @@
+     required property var inventory
+     required property bool selected
+     property int current: 0
++    property var peers: []
++    readonly property var clipboardPeer: peers[current] ?? null
++    StudioCall {
++        id: clipboard
++        onAnswer: value => {
++            if (value.error) StudioState.show(value.error)
++            else root.peers=value.peers
++        }
++    }
++    Timer {
++        running:root.selected && root.current<2
++        interval:3000
++        triggeredOnStart:true
++        repeat:true
++        onTriggered:clipboard.send({op:"clipboard"})
++    }
+     property string confirm: ""
+     property bool push: false
+     readonly property var device: inventory.devices[current]??({})
+@@ -73,8 +89,8 @@
+         Layout.fillHeight:true
+         ColumnLayout {
+             anchors.fill:parent
+-            anchors.margins:20
+-            spacing:10
++            anchors.margins:16
++            spacing:6
+             RowLayout {
+                 StyledText { text:root.inventory.names[root.current]; font:Tokens.font.title.medium; Layout.fillWidth:true }
+                 MaterialIcon { text:root.device.charging?"battery_charging_full":"battery_full"; visible:root.device.level>=0; color:Colours.palette.m3tertiary }
+@@ -99,6 +115,25 @@
+                 Action { text:"测试延迟"; glyph:"speed"; enabled:!!root.device.connected; onClicked:root.run("ping") }
+                 Action { text:root.confirm==="reconnect"?"确认重连":"重连 ADB"; glyph:"sync"; onClicked:root.run("reconnect") }
+                 Action { text:"刷新"; glyph:"refresh"; subtle:true; onClicked:root.inventory.refresh() }
++            }
++            RowLayout {
++                visible: root.current<2
++                Layout.fillWidth:true
++                MaterialIcon { text:"content_paste"; color:Colours.palette.m3primary }
++                StyledText { text:"双向剪贴板"; font:Tokens.font.title.medium }
++                StyledText {
++                    Layout.fillWidth:true
++                    elide:Text.ElideRight
++                    color:Colours.palette.m3onSurfaceVariant
++                    text:"仅文本  ·  "+(root.clipboardPeer?.state ?? "读取中")
++                }
++                Action {
++                    enabled:!!root.clipboardPeer && !clipboard.running
++                    text:root.clipboardPeer?.enabled?"暂停":"启用"
++                    glyph:root.clipboardPeer?.enabled?"pause":"play_arrow"
++                    active:!!root.clipboardPeer?.enabled
++                    onClicked:clipboard.send({op:"clipboard",index:root.current,enabled:!root.clipboardPeer.enabled})
++                }
+             }
+             Rectangle { Layout.fillWidth:true; implicitHeight:1; color:Colours.palette.m3outlineVariant }
+             RowLayout {

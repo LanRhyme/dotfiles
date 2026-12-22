@@ -1,0 +1,19 @@
+[Unit]
+Description=Caelestia text clipboard for paired OnePlus devices
+PartOf=graphical-session.target
+After=caelestia-trial.service adb-autoconnect.service
+
+[Service]
+Type=simple
+UMask=0077
+LimitCORE=0
+ExecStartPre=/usr/bin/bash %h/.config/caelestia/build-link.sh
+ExecStart=/usr/bin/python -B %h/.config/caelestia/cliplink.py
+Restart=always
+RestartSec=8
+TimeoutStopSec=4
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=graphical-session.target

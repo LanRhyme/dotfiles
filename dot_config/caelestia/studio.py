@@ -72,6 +72,9 @@ def device(req):
 
 def main(req):
     op=req['op']
+    if op=='clipboard':
+        from cliplink import preferences
+        return preferences(req)
     if op=='stats':
         from usage_studio import stats
         return stats()
