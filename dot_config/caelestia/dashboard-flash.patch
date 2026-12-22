@@ -1,0 +1,55 @@
+--- a/modules/dashboard/Studio.qml
++++ b/modules/dashboard/Studio.qml
+@@ -24,8 +24,12 @@
+         if (!selected) return
+         if (page<2) StudioState.loadStats()
+-        fade.restart()
+     }
+     onSelectedChanged: Qt.callLater(loadPage)
+     onPageChanged: Qt.callLater(loadPage)
++    function switchPage(index): void {
++        if (page === index) return
++        StudioState.page = index
++        fade.restart()
++    }
+     Component.onCompleted: Qt.callLater(loadPage)
+     Timer { running: root.selected && (root.page<2); interval:90000; repeat:true; onTriggered:StudioState.loadStats() }
+@@ -44,5 +48,5 @@
+                 glyph: ["space_dashboard","monitoring","devices"][index]
+                 active: root.page===index
+-                onClicked: { if(index===1) usage.channel=overview.current; StudioState.page=index }
++                onClicked: { if(index===1) usage.channel=overview.current; root.switchPage(index) }
+             }
+         }
+@@ -74,6 +78,6 @@
+             visible: root.page===0
+             anchors.fill: parent
+-            onUsageRequested: i => { usage.channel=i; StudioState.page=1 }
+-            onDeviceRequested: i => { if (!StudioState.transferring) devices.select(i); StudioState.page=2 }
++            onUsageRequested: i => { usage.channel=i; root.switchPage(1) }
++            onDeviceRequested: i => { if (!StudioState.transferring) devices.select(i); root.switchPage(2) }
+         }
+         UI.Usage { id:usage; anchors.fill:parent; visible:root.page===1 }
+--- a/modules/dashboard/Wrapper.qml
++++ b/modules/dashboard/Wrapper.qml
+@@ -30,5 +30,5 @@
+     readonly property real nonAnimHeight: (content.item as Content)?.nonAnimHeight ?? 0
+     readonly property bool shouldBeActive: screenState.dashboard && Config.dashboard.enabled
+-    property real offsetScale: shouldBeActive ? 0 : 1
++    property real offsetScale: shouldBeActive && content.status === Loader.Ready ? 0 : 1
+
+     visible: offsetScale < 1
+@@ -36,10 +36,11 @@
+     implicitHeight: content.implicitHeight
+     implicitWidth: content.implicitWidth || 854 // Hard coded fallback for first open
+-    opacity: 1 - offsetScale
++    // The drawer background is a separate opaque blob. Slide both layers together.
+
+     Behavior on offsetScale {
+         NumberAnimation {
+             duration: Math.round(340 * Tokens.anim.durations.scale)
+-            easing.type: Easing.OutCubic
++            easing.type: Easing.BezierSpline
++            easing.bezierCurve: [0.22, 0.06, 0.26, 1, 1, 1]
+         }
+     }
