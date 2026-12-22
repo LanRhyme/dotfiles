@@ -1,0 +1,26 @@
+--- a/caelestia/shell.json
++++ b/caelestia/shell.json
+@@ -35,3 +35,3 @@
+       {
+-        "id": "spacer",
++        "id": "activeWindow",
+         "enabled": true
+@@ -39,4 +39,4 @@
+       {
+-        "id": "activeWindow",
+-        "enabled": false
++        "id": "spacer",
++        "enabled": true
+       },
+--- a/niri/cfg/animation.kdl
++++ b/niri/cfg/animation.kdl
+@@ -7,3 +7,3 @@
+         window-open {
+-            duration-ms 360
++            duration-ms 290
+             curve "ease-out-cubic"
+@@ -22,3 +22,3 @@
+         window-close {
+-            duration-ms 380
++            duration-ms 310
+             curve "linear"

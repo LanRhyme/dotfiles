@@ -61,7 +61,7 @@ def home():
     group('常用设置')
     row('Aether 与键盘','配置文件、快捷操作与 T87 Ultra',[jump('Aether','aether'),jump('灯效','lights')])
     row('桌面与外观','壁纸、字体、窗口间距和动态配色',[jump('个性化','style'),jump('窗口','windows')])
-    row('网络与设备', read('nmcli','-g','GENERAL.CONNECTION','device','show','wlan0') or '无线网络未连接',
+    row('网络与设备', primary_connection()[1] or '无默认连接',
         [jump('网络','network'),jump('蓝牙','bluetooth'),jump('声音','audio')])
     bat='/sys/class/power_supply/BAT0/'
     row('电源与显示', '电量 '+file(bat+'capacity','—')+'%',
@@ -152,7 +152,150 @@ def service(name, title=None, system=False):
         buttons.append(button('取消自启','disable') if enabled else button('设为自启','enable'))
     row(title or name,('运行中' if active else '未运行')+('  ·  已自启' if enabled else ''),buttons)
 
+def download_rows():
+    import datetime
+    import stat
+    folder=P(read('xdg-user-dir','DOWNLOAD') or str(H/'Downloads')).resolve()
+    if folder==H or not folder.is_dir():
+        row('未配置下载文件夹','请先设置 XDG 下载目录',symbol='folder_off')
+        return
+    items=[]
+    for entry in os.scandir(folder):
+        if entry.name.startswith('.') and not entry.name.lower().endswith(('.part','.crdownload','.download')): continue
+        try: info=entry.stat(follow_symlinks=False)
+        except OSError: continue
+        if not stat.S_ISREG(info.st_mode): continue
+        partial=entry.name.lower().endswith(('.part','.crdownload','.download','.aria2','.opdownload','.tmp'))
+        items.append((partial,info.st_mtime,info.st_size,P(entry.path),info.st_dev,info.st_ino))
+    # aria2 stores metadata separately. Only the payload reflects the file size.
+    sidecars={str(p)[:-6] for _,_,_,p,_,_ in items if p.name.lower().endswith('.aria2')}
+    if sidecars:
+        paths={str(item[3]) for item in items}
+        items=[(part or str(p) in sidecars,stamp,total,p,dev,ino) for part,stamp,total,p,dev,ino in items
+               if not (p.name.lower().endswith('.aria2') and str(p)[:-6] in paths)]
+    items.sort(reverse=True)
+    n=sum(x[0] for x in items)
+    row('下载目录',f'{len(items)} 个文件   ·   {n} 个临时文件   ·   共 {size(sum(x[2] for x in items))}',
+        [cmd('打开目录','', 'xdg-open',str(folder)),jump('存储','storage')],hero=True,symbol='download')
+    def reveal(p):
+        run('gdbus','call','--session','--dest','org.freedesktop.FileManager1','--object-path','/org/freedesktop/FileManager1',
+            '--method','org.freedesktop.FileManager1.ShowItems',json.dumps([p.as_uri()]),'')
+        return '已定位文件'
+    def shelf(p):
+        proc=sp.Popen([sys.executable,'-B',str(CFG/'desk-tools.py'),'shelf','--drop'],stdin=sp.PIPE,
+                      stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True,text=True)
+        with proc.stdin as stream: stream.write(json.dumps([p.as_uri()])+'\n')
+        return '已发送到暂存岛'
+    for partial,label in ((True,'下载临时文件 · 不代表仍在传输'),(False,'最近写入')):
+        matches=[i for i in items if i[0]==partial]
+        selected=matches[:40]
+        if not selected: continue
+        group(f'{label}  ·  {len(selected)} / {len(matches)} 项')
+        for _,stamp,total,p,dev,ino in selected:
+            ident=hashlib.sha256(os.fsencode(p)+f'{dev}:{ino}'.encode()).hexdigest()
+            buttons=[action('定位','reveal-'+ident,lambda p=p:reveal(p))]
+            if not partial and (CFG/'desk-tools.py').is_file():
+                buttons.append(action('暂存','shelf-'+ident,lambda p=p:shelf(p)))
+            note=datetime.datetime.fromtimestamp(stamp).strftime('%m-%d  %H:%M')
+            amount=size(total) if total>=1048576 else f'{total/1024:.1f} KiB'
+            row(p.name,amount+'   ·   '+note,buttons,symbol='downloading' if partial else 'description',
+                transfer=ident if partial else '',amount=total)
+    if not items: row('暂无文件','此处仅显示下载目录中的普通文件',symbol='folder_open')
+
+def system_health():
+    import psutil
+    load=psutil.cpu_percent(interval=0.18)
+    mem=psutil.virtual_memory()
+    cpu=next((file(x/'temp') for x in P('/sys/class/thermal').glob('thermal_zone*') if file(x/'type')=='x86_pkg_temp'),'')
+    temp=f'{int(cpu)/1000:.0f} °C' if cpu.isdigit() else '温度不可用'
+    row('处理器   ·   '+temp,f'使用率 {load:.1f}%   ·   {os.cpu_count()} 个逻辑核心',
+        [jump('进程','tasks')],hero=True,symbol='memory',percent=round(load))
+    row('内存',f'已用 {mem.percent:.0f}%   ·   可用 {size(mem.available)}  /  {size(mem.total)}    ·    交换空间已用 {size(psutil.swap_memory().used)}',symbol='developer_board',percent=round(mem.percent))
+    group('供电与温度')
+    b=P('/sys/class/power_supply/BAT0')
+    full,design=[int(file(b/x,'0')) for x in ('charge_full','charge_full_design')]
+    if design:
+        ratio=100*full/design
+        row(f'电池健康度   {ratio:.1f}%',f'当前电量 {file(b/"capacity")}%   ·   满充 {full//1000} / 设计 {design//1000} mAh',
+            [jump('电源','power')],symbol='battery_charging_full',percent=round(ratio))
+    for d in P('/sys/class/drm').glob('card[0-9]'):
+        if file(d/'device/vendor')=='0x10de':
+            status=file(d/'device/power/runtime_status')
+            row('NVIDIA 独显',{'active':'已唤醒','suspended':'已休眠'}.get(status,status or '未知'),
+                [jump('硬件','hardware')],symbol='developer_board')
+    throttle=file('/sys/devices/system/cpu/cpu0/thermal_throttle/package_throttle_total_time_ms')
+    if throttle.isdigit(): row('热降频',f'本次启动累计 {int(throttle)//60000} 分 {int(throttle)//1000%60} 秒',symbol='thermostat')
+    group('存储与维护')
+    disk('/')
+    for x in sorted(P('/sys/class/hwmon').glob('hwmon*')):
+        t=file(x/'temp1_input')
+        if file(x/'name')=='nvme' and t.isdigit():
+            row('SSD · '+(x/'device').resolve().name,f'{int(t)/1000:.1f} °C',symbol='hard_drive')
+    for scope,label in [([], '系统服务'),(['--user'],'用户服务')]:
+        try:
+            failed=run('systemctl',*scope,'--failed','--plain','--no-legend').splitlines()
+            msg='无失败单元' if not failed else f'{len(failed)} 个失败单元 · '+', '.join(l.split()[0] for l in failed[:3])
+        except Problem: msg='状态不可用'
+        row(label,msg,[jump('查看','units')],symbol='settings_applications')
+    for unit,title,scope in [('paccache.timer','包缓存维护',[]),('btrfs-scrub@-.timer','磁盘校验',[]),('dotfiles-restore-point.timer','配置恢复点',['--user'])]:
+        when=read('systemctl',*scope,'show',unit,'-p','NextElapseUSecRealtime','--value')
+        row(title,'下次  '+when if when and when!='n/a' else '暂无计划',symbol='schedule')
+    base=H/'.local/state/dotfiles-restore-points'
+    pts=sorted(x.parent.name for x in base.glob('????-??-??/.complete'))
+    if pts: row('本机恢复点',f'最近 {pts[-1]}   ·   已保留 {len(pts)} 份',[cmd('查看目录','','xdg-open',str(base))],symbol='restore')
+
+def controls():
+    row('当前电源档位', '电池 '+file('/sys/class/power_supply/BAT0/capacity','—')+'%',
+        [jump('切换档位','cycle'),jump('屏幕','display')],power=True,hero=True,symbol='bolt')
+    group('桌面与外设')
+    for title,detail,icon,targets in [
+        ('Aether','桌面配置、窗口和布局','dashboard',[('配置','aether'),('动效','tuning'),('窗口','windows')]),
+        ('键盘与输入','T87 灯效、触控板与输入法','keyboard',[('灯效','lights'),('指针','input'),('输入法','ime')]),
+        ('声音与设备','音量、输出与设备配对','headphones',[('音频','audio'),('蓝牙','bluetooth')]),
+        ('手机与平板','连接状态、剪贴板和投屏','devices',[('设备','mobile'),('组网','tailnet')]),
+        ('常用工具','下载目录、网络与健康状态','widgets',[('下载','downloads'),('网络','links'),('健康','health')])]:
+        row(title,detail,[jump(a,k) for a,k in targets],symbol=icon)
+    group('后台开关')
+    for unit,name in [('t87light.service','键盘灯效'),('caelestia-cliplink.service','跨设备剪贴板'),('adb-autoconnect.service','ADB 自动重连'),('ugee-key-bridge.service','数位板快捷键')]:
+        service(unit,name)
+
+def primary_connection():
+    # Prefer NetworkManager's primary device over local USB links and tunnel routes.
+    nm='org.freedesktop.NetworkManager'
+    def prop(path,iface,key):
+        return json.loads(read('busctl','--json=short','get-property',nm,path,nm+iface,key) or '{}').get('data')
+    active=prop('/org/freedesktop/NetworkManager','','PrimaryConnection')
+    if active and active!='/':
+        devices=prop(active,'.Connection.Active','Devices')
+        if devices:
+            dev=prop(devices[0],'.Device','Interface')
+            if dev: return dev,prop(active,'.Connection.Active','Id') or dev
+    routes=json.loads(read('ip','-j','-4','route','show','default') or '[]')
+    route=min(routes,key=lambda x:x.get('metric',0),default={})
+    dev=route.get('dev')
+    current=read('nmcli','-g','GENERAL.CONNECTION','device','show',dev) if dev else ''
+    return dev,current
+
+def connection_summary():
+    dev,current=primary_connection()
+    row(current or dev or '无默认连接',('主连接   ·   '+dev if dev else '请检查无线或有线网络'),
+        [jump('网络设置','network'),jump('组网','tailnet')],hero=True,symbol='lan')
+    if dev:
+        directory=P('/sys/class/net')/dev/'statistics'
+        rx,tx=(int(file(directory/(s+'_bytes'),'0')) for s in ('rx','tx'))
+        row('本次接口流量',f'接收 {size(rx)}   ·   发送 {size(tx)}',symbol='swap_vert')
+        for l in file('/proc/net/wireless').splitlines()[2:]:
+            parts=l.split()
+            if parts and parts[0]==dev+':':
+                row('无线信号',parts[3].rstrip('.')+' dBm',symbol='wifi')
+    state=read('nmcli','networking','connectivity')
+    row('联网检测',{'full':'互联网可用','portal':'需要网页登录','limited':'连接受限','none':'未连接'}.get(state,'未检测')+'   ·   NetworkManager 缓存状态',
+        [action('重新检测','connectivity-check',lambda:run('nmcli','networking','connectivity','check',timeout=20),'让 NetworkManager 发起联网检测？')],symbol='public')
+    return dev
+
+
 def links():
+    primary=connection_summary()
     group('校园网')
     active=read('nmcli','-g','GENERAL.CONNECTION','device','show','wlan0')
     result=read('busctl','--user','call','org.freedesktop.secrets','/org/freedesktop/secrets',
@@ -173,10 +316,19 @@ def links():
     for item in read('nmcli','-t','-f','NAME,TYPE,DEVICE','con','show','--active').splitlines():
         name,_,device=item.rpartition(':')
         if device!='lo': row(device,name)
-    row('DNS',read('nmcli','-g','IP4.DNS','device','show','wlan0') or '自动',
+    row('DNS',(read('nmcli','-g','IP4.DNS','device','show',primary) or '自动') if primary else '无默认连接',
         [cmd('刷新缓存','清空本机 DNS 缓存','resolvectl','flush-caches')] if read('systemctl','is-active','systemd-resolved') else [])
     row('Tailscale','设备、连接诊断、DNS 与路由',[jump('管理','tailnet')])
-    row('FlClash 隧道','已激活' if P('/sys/class/net/FlClash').exists() else '未激活',[jump('自启管理','startup')])
+    tun=P('/sys/class/net/FlClash')
+    note='未检测到隧道接口'
+    if tun.exists():
+        rx,tx=[int(file(tun/'statistics'/x,'0')) for x in ('rx_bytes','tx_bytes')]
+        note=f'接口已启用   ·   接收 {size(rx)}   ·   发送 {size(tx)}'
+    row('FlClash 隧道',note,[jump('自启管理','startup')])
+    group('连接维护')
+    service('tailscale-watchdog.service','Tailscale 自动恢复')
+    service('pad-usb-link.service','平板 USB 直连')
+    service('adb-autoconnect.service','ADB 自动重连')
 
 def units():
     group('常用用户服务')
@@ -504,7 +656,7 @@ def lights():
 def tailnet():
     runpy.run_path(str(CFG/'tailnet.py'))['render'](globals())
 
-pages=dict(tailnet=tailnet,aether=aether,visibility=visibility,lights=lights,home=home,display=display,hardware=hardware,links=links,units=units,tasks=tasks,
+pages=dict(health=system_health,downloads=download_rows,controls=controls,tailnet=tailnet,aether=aether,visibility=visibility,lights=lights,home=home,display=display,hardware=hardware,links=links,units=units,tasks=tasks,
            storage=storage,packages=packages,startup=startup,tuning=tuning,
            mobile=mobile,security=security,logs=logs,backups=backups)
 

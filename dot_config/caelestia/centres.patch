@@ -1,0 +1,853 @@
+--- a/modules/nexus/PageRegistry.qml
++++ b/modules/nexus/PageRegistry.qml
+@@ -57,7 +57,7 @@
+         {"slug": "visibility", "label": "应用可见性", "icon": "visibility", "description": "系统菜单显示与隐藏", "category": "system", "aliases": "Aether NoDisplay 隐藏 yingyongkejianxing yyjx xitongcaidanxianshiyuyincang xcdxyc aethernodisplayyincang anyc"},
+         {"slug": "display", "label": "屏幕与刷新率", "icon": "desktop_windows", "description": "分辨率、缩放与 VRR", "category": "system", "aliases": "显示器 排列 dpi 帧率 pingmuyushuaxinlu pmysxl fenbianlusuofangyuvrr fblsv xianshiqipailiedpizhenlu xpldzl"},
+         {"slug": "tuning", "label": "动效与改键", "icon": "tune", "description": "窗口动画、快捷键编辑", "category": "system", "aliases": "niri 键盘 按键 dongxiaoyugaijian dxyg chuangkoudonghuakuaijiejianbianji ckdhkjjbj nirijianpananjian njpaj"},
+-        {"slug": "links", "label": "校园网与隧道", "icon": "router", "description": "自动登录、DNS、FlClash", "category": "system", "aliases": "FlClash 代理 校园网 热点 密码 凭据 xiaoyuanwangyusuidao xywysd zidongdengludnstailscale zdddt flclashdailixiaoyuanwangredianmimapingju fdlxywrmmpj"},
++        {"slug": "links", "label": "网络中心", "icon": "router", "description": "自动登录、DNS、FlClash", "category": "system", "aliases": "FlClash 代理 校园网 热点 密码 凭据 xiaoyuanwangyusuidao xywysd zidongdengludnstailscale zdddt flclashdailixiaoyuanwangredianmimapingju fdlxywrmmpj"},
+         {"slug": "mobile", "label": "手机与平板", "icon": "smartphone", "description": "ADB、设备电量与文件", "category": "system", "aliases": "安卓 红米 一加 K60 传输 shoujiyupingban sjpb adbshebeidianliangyuwenjian asbdlywj anzhuohongmiyijiak60chuanshu azhmyjkcs"},
+         {"slug": "hardware", "label": "硬件与电池", "icon": "memory", "description": "温度、显卡与 USB 设备", "category": "system", "aliases": "GPU 手柄 充电 健康度 yingjianyudianchi yydc wenduxiankayuusbshebei wxyusb gpushoubingchongdianjiankangdu gsbcdjkd"},
+         {"slug": "storage", "label": "存储空间", "icon": "hard_drive", "description": "磁盘、挂载与缓存", "category": "system", "aliases": "Windows 分区 硬盘 清理 cunchukongjian cck cipanguazaiyuhuancun cpgzyhc windowsfenquyingpanqingli wfqyql"},
+@@ -97,6 +97,9 @@
+
+         {slug:"tailnet", label:"Tailscale", icon:"hub", category:"connectivity",
+          description:"设备、连接诊断、出口节点与 Serve", aliases:"组网 异地网络 VPN 节点 设备 DNS 直连 中继 subnet route magicdns zuwang tailscale ts"},
++        {slug:"controls",label:"统一控制中心",icon:"tune",category:"system",description:"桌面、外设、后台开关",aliases:"控制中心 kongzhi 快捷 灯效 数位板 Aether"},
++        {slug:"health",label:"系统健康中心",icon:"monitor_heart",category:"system",description:"负载、温度、电池寿命和维护",aliases:"健康 jiankang CPU GPU SSD 电池 备份"},
++        {slug:"downloads",label:"下载中心",icon:"download",category:"management",description:"下载临时文件、最近写入和暂存",aliases:"下载 文件 暂存 xiazai download"},
+         // About
+         {slug: "about", aliases: "guanyu gy about ",
+             label: Tr.tr("About"),
+--- a/modules/nexus/PageCompRegistry.qml
++++ b/modules/nexus/PageCompRegistry.qml
+@@ -107,7 +107,7 @@
+         Component { ControlPage { section: "visibility"; heading: "应用可见性" } },
+         Component { ControlPage { section: "display"; heading: "屏幕与刷新率" } },
+         Component { ControlPage { section: "tuning"; heading: "动效与改键" } },
+-        Component { ControlPage { section: "links"; heading: "校园网与隧道" } },
++        Component { ControlPage { section: "links"; heading: "网络中心" } },
+         Component { ControlPage { section: "mobile"; heading: "手机与平板" } },
+         Component { ControlPage { section: "hardware"; heading: "硬件与电池" } },
+         Component { ControlPage { section: "storage"; heading: "存储空间" } },
+@@ -195,6 +195,9 @@
+         },
+
+         Component { ControlPage { section: "tailnet"; heading: "Tailscale" } },
++        Component { ControlPage { section: "controls"; heading: "统一控制中心" } },
++        Component { ControlPage { section: "health"; heading: "系统健康中心" } },
++        Component { ControlPage { section: "downloads"; heading: "下载中心" } },
+         // About
+         Component {
+             StackPage {
+--- a/modules/nexus/navpane/NavLocations.qml
++++ b/modules/nexus/navpane/NavLocations.qml
+@@ -26,6 +26,7 @@
+     signal picked()
+     readonly property var sections: [
+         ["系统总览","home",["home"]],
++        ["快捷管理","tune",["controls","downloads","health"]],
+         ["个性化","palette",["style","panels","island"]],
+         ["桌面与交互","view_carousel",["windows","tuning","keys","input","ime"]],
+         ["设备","devices",["display","audio","bluetooth","lights","hardware"]],
+--- a/modules/nexus/pages/Overview.qml
++++ b/modules/nexus/pages/Overview.qml
+@@ -158,7 +158,7 @@
+             columnSpacing: Tokens.spacing.small
+             rowSpacing: Tokens.spacing.small
+             Repeater {
+-                model: [["dashboard","Aether","aether"],["keyboard","键盘灯效","lights"],["school","校园网","links"],["palette","个性化","style"]]
++                model: [["tune","控制中心","controls"],["download","下载中心","downloads"],["monitor_heart","系统健康","health"],["router","网络中心","links"]]
+                 StyledRect {
+                     id: shortCard
+                     required property var modelData
+--- a/modules/nexus/WindowFactory.qml
++++ b/modules/nexus/WindowFactory.qml
+@@ -24,6 +24,7 @@
+
+         FloatingWindow {
+             id: win
++            property string initialPage: ""
+
+             color: Colours.tPalette.m3surface
+             surfaceFormat.opaque: false
+@@ -50,6 +51,7 @@
+                 anchors.fill: parent
+                 nState.screen: win.screen
+                 nState.isWindow: true
++                nState.currentPageIdx: Math.max(0,PageRegistry.pages.findIndex(p=>p.slug===win.initialPage))
+                 onClose: win.destroy()
+             }
+
+--- a/modules/nexus/pages/ControlPage.qml
++++ b/modules/nexus/pages/ControlPage.qml
+@@ -19,16 +19,18 @@
+     property string message
+     property bool failed
+     property bool busy
++    property bool backgroundRefresh: false
++    property double lastSample: 0
+     property string packageName
+     property var confirmation: null
+     property var pending: ({})
+     readonly property var filtered: {
+         const term = search.text.trim().toLowerCase()
+         if (!term) return rows
+-        let result=[], group=null
++        let result=[], group=null, headingTerm=""
+         for (const item of rows) {
+-            if (item.group) group=item
+-            else if ((item.title+" "+item.note+" "+(group?.group ?? "")).toLowerCase().includes(term)) {
++            if (item.group) { group=item; headingTerm=item.group }
++            else if ((item.title+" "+item.note+" "+headingTerm).toLowerCase().includes(term)) {
+                 if (group) result.push(group)
+                 group=null
+                 result.push(item)
+@@ -91,7 +93,7 @@
+         pending={}
+         busy=true
+         failed=false
+-        message=""
++        if (!backgroundRefresh) message=""
+         job.payload=JSON.stringify(data)
+         job.received=false
+         job.stdinEnabled=true
+@@ -100,11 +102,25 @@
+     function receive(result) {
+         busy=false
+         failed=!!result.error
+-        message=result.error || result.message || ""
++        if (!backgroundRefresh || result.error || !result.rows) message=result.error || result.message || ""
++        backgroundRefresh=false
+         if (result.rows) {
+             if (root.section==="tailnet" && root.message) TailnetStatus.refresh()
+             if (root.section==="aether") search.clear()
+             const pos=root.section==="aether" || root.section==="packages" ? 0 : list.contentY-list.originY
++            if (root.section==="downloads") {
++                const now=Date.now()
++                for (const item of result.rows) {
++                    if (!item.transfer) continue
++                    const prev=root.rows.find(r=>r.transfer===item.transfer)
++                    if (prev && now>lastSample && item.amount>prev.amount) {
++                        const speed=(item.amount-prev.amount)*1000/(now-lastSample)
++                        item.note+="   ·   "+(speed>=1048576 ? (speed/1048576).toFixed(1)+" MiB/s" : Math.round(speed/1024)+" KiB/s")
++                    }
++                }
++                lastSample=now
++            }
++            if (JSON.stringify(rows)===JSON.stringify(result.rows)) return
+             rows=result.rows
+             Qt.callLater(()=>{list.contentY=list.originY+Math.max(0,Math.min(pos,list.contentHeight-list.height))})
+         }
+@@ -125,10 +141,14 @@
+         }
+     }
+     Timer {
+-        interval: 15000
++        interval: root.section==="downloads" ? 3000 : root.section==="health" ? 6000 : 15000
+         repeat: true
+-        running: root.visible && root.section==="home" && !root.busy
+-        onTriggered: root.request({})
++        running: root.visible && ["home","health","downloads"].includes(root.section) && !root.busy && !root.confirmation
++        onTriggered: {
++            if(list.moving || job.running || list.dragging) return
++            root.backgroundRefresh=true
++            root.request({})
++        }
+     }
+     Process {
+         id: job
+@@ -159,7 +179,7 @@
+         }
+         StyledTextField {
+             id: search
+-            visible: root.rows.length>12 && root.section!=="packages"
++            visible: (root.rows.length>12 || root.section==="downloads" || search.text.length>0) && root.section!=="packages"
+             Layout.preferredWidth: Math.min(196,root.width*0.38)
+             verticalPadding: Tokens.padding.small
+             placeholderText: "筛选本页"
+@@ -175,7 +195,7 @@
+         }
+     }
+     RowLayout {
+-        visible: (root.busy && !root.overview) || !!root.message || !!root.confirmation
++        visible: (root.busy && !root.backgroundRefresh && !root.overview) || !!root.message || !!root.confirmation
+         Layout.fillWidth: true
+         StyledText {
+             Layout.fillWidth: true
+@@ -321,7 +341,7 @@
+                                 height: parent.height
+                                 radius: 3
+                                 width: parent.width*Math.min(100,cell.r.percent ?? 0)/100
+-                                Behavior on width { Anim {} }
++                                Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                                 color: Colours.palette.m3primary
+                             }
+                         }
+--- a/modules/bar/components/ActiveWindow.qml
++++ b/modules/bar/components/ActiveWindow.qml
+@@ -2,7 +2,6 @@
+
+ import QtQuick
+ import Caelestia.Config
+-import Caelestia.I18n
+ import qs.components
+ import qs.services
+ import qs.utils
+@@ -13,126 +12,40 @@
+     required property var bar
+     required property Brightness.Monitor monitor
+     property color colour: Colours.palette.m3primary
++    readonly property string app: Hypr.activeToplevel?.lastIpcObject?.class ?? ""
++    readonly property bool open: bar.popouts.hasCurrent && bar.popouts.currentName === "activewindow"
+
+-    readonly property string windowTitle: {
+-        const title = Hypr.activeToplevel?.title;
+-        if (!title)
+-            return Tr.trCtx("Desktop", "shown when no window is focused");
+-        if (Config.bar.activeWindow.compact) {
+-            // " - " (standard hyphen), " — " (em dash), " – " (en dash)
+-            const parts = title.split(/\s+[\-\u2013\u2014]\s+/);
+-            if (parts.length > 1)
+-                return parts[parts.length - 1].trim();
+-        }
+-        return title;
++    implicitWidth: icon.implicitWidth + Tokens.padding.small
++    implicitHeight: icon.implicitHeight + Tokens.padding.medium
++
++    Rectangle {
++        anchors.fill: parent
++        radius: Math.min(width,height)/2
++        color: Colours.tPalette.m3primaryContainer
++        opacity: root.open || mouse.containsMouse ? 1 : 0
++        Behavior on opacity { NumberAnimation { duration: 120 } }
+     }
+-
+-    readonly property int maxHeight: {
+-        const otherModules = bar.children.filter(c => c.entryId && c.item !== this && c.entryId !== "spacer");
+-        const otherHeight = otherModules.reduce((acc, curr) => acc + (curr.item.nonAnimHeight ?? curr.height), 0);
+-        // Length - 2 cause repeater counts as a child
+-        return bar.height - otherHeight - bar.spacing * (bar.children.length - 1) - bar.vPadding * 2;
+-    }
+-    property Title current: text1
+-
+-    clip: true
+-    implicitWidth: Math.max(icon.implicitWidth, current.implicitHeight)
+-    implicitHeight: icon.implicitHeight + current.implicitWidth + current.anchors.topMargin
+-
+-    Loader {
+-        asynchronous: true
+-        anchors.fill: parent
+-        active: !Config.bar.activeWindow.showOnHover
+-
+-        sourceComponent: MouseArea {
+-            cursorShape: Qt.PointingHandCursor
+-            hoverEnabled: true
+-            onPositionChanged: {
+-                const popouts = root.bar.popouts;
+-                if (popouts.hasCurrent && popouts.currentName !== "activewindow")
+-                    popouts.hasCurrent = false;
+-            }
+-            onClicked: {
+-                const popouts = root.bar.popouts;
+-                if (popouts.hasCurrent) {
+-                    popouts.hasCurrent = false;
+-                } else {
+-                    popouts.currentName = "activewindow";
+-                    popouts.currentCenter = root.mapToItem(root.bar, 0, root.implicitHeight / 2).y;
+-                    popouts.hasCurrent = true;
+-                }
+-            }
+-        }
+-    }
+-
+     MaterialIcon {
+         id: icon
+-
+-        anchors.horizontalCenter: parent.horizontalCenter
+-
++        anchors.centerIn: parent
+         animate: true
+-        text: Icons.getAppCategoryIcon(Hypr.activeToplevel?.lastIpcObject.class, "desktop_windows")
+-        color: root.colour
++        text: Icons.getAppCategoryIcon(root.app,"desktop_windows")
++        color: root.open || mouse.containsMouse ? Colours.palette.m3onPrimaryContainer : root.colour
++        scale: mouse.pressed ? 0.92 : 1
++        Behavior on scale { NumberAnimation { duration: 90 } }
+     }
+-
+-    Title {
+-        id: text1
+-    }
+-
+-    Title {
+-        id: text2
+-    }
+-
+-    TextMetrics {
+-        id: metrics
+-
+-        text: root.windowTitle
+-        font: root.Tokens.font.body.builders.small.letterSpacing(1.4).build()
+-        elide: Qt.ElideRight
+-        elideWidth: root.maxHeight - icon.height
+-
+-        onTextChanged: {
+-            const next = root.current === text1 ? text2 : text1;
+-            next.text = elidedText;
+-            root.current = next;
+-        }
+-        onElideWidthChanged: root.current.text = elidedText
+-    }
+-
+-    Behavior on implicitHeight {
+-        Anim {}
+-    }
+-
+-    component Title: StyledText {
+-        id: text
+-
+-        anchors.horizontalCenter: icon.horizontalCenter
+-        anchors.top: icon.bottom
+-        anchors.topMargin: Tokens.spacing.small
+-
+-        font: metrics.font
+-        color: root.colour
+-        opacity: root.current === this ? 1 : 0
+-        horizontalAlignment: Text.AlignLeft
+-
+-        transform: [
+-            Translate {
+-                x: root.Config.bar.activeWindow.inverted ? -text.implicitWidth + text.implicitHeight : 0
+-            },
+-            Rotation {
+-                angle: root.Config.bar.activeWindow.inverted ? 270 : 90
+-                origin.x: text.implicitHeight / 2
+-                origin.y: text.implicitHeight / 2
+-            }
+-        ]
+-
+-        width: implicitHeight
+-        height: implicitWidth
+-
+-        Behavior on opacity {
+-            Anim {
+-                type: Anim.DefaultEffects
+-            }
++    MouseArea {
++        id: mouse
++        anchors.fill: parent
++        hoverEnabled: true
++        cursorShape: Qt.PointingHandCursor
++        onClicked: {
++            const panel=root.bar.popouts
++            if (root.open) { panel.hasCurrent=false; return }
++            if (!Hypr.activeToplevel) return
++            panel.currentName="activewindow"
++            panel.currentCenter=root.mapToItem(root.bar,0,root.implicitHeight/2).y
++            panel.hasCurrent=true
+         }
+     }
+ }
+--- a/modules/bar/Bar.qml
++++ b/modules/bar/Bar.qml
+@@ -95,7 +95,7 @@
+             popouts.currentName = id.toLowerCase();
+             popouts.currentCenter = (ch.item as Item).mapToItem(root, 0, (ch.item as Item).implicitHeight / 2).y ?? 0;
+             popouts.hasCurrent = true;
+-        } else if (id === "activeWindow" && Config.bar.popouts.activeWindow && Config.bar.activeWindow.showOnHover) {
++        } else if (id === "activeWindow" && Config.bar.popouts.activeWindow && Config.bar.activeWindow.showOnHover && Hypr.activeToplevel) {
+             popouts.currentName = id.toLowerCase();
+             popouts.currentCenter = (ch.item as Item).mapToItem(root, 0, (ch.item as Item).implicitHeight / 2).y ?? 0;
+             popouts.hasCurrent = true;
+--- a/modules/bar/popouts/ActiveWindow.qml
++++ b/modules/bar/popouts/ActiveWindow.qml
+@@ -4,6 +4,8 @@
+ import Quickshell.Widgets
+ import Caelestia.Config
+ import qs.components
++import qs.components.controls
++import qs.modules.nexus
+ import qs.services
+ import qs.utils
+
+@@ -12,11 +14,25 @@
+
+     required property PopoutState popouts
+
+-    implicitWidth: Hypr.activeToplevel ? child.implicitWidth : -Tokens.padding.extraLargeIncreased
++    implicitWidth: Hypr.activeToplevel ? child.width : -Tokens.padding.extraLargeIncreased
+     implicitHeight: child.implicitHeight
+
++    readonly property var win: Hypr.activeToplevel
++    readonly property string app: (win?.lastIpcObject.class ?? "").toLowerCase()
++    readonly property var shortcut: /zen|firefox|chrom|nautilus|dolphin|thunar/.test(app) ? ["下载","downloads"]
++        : /flclash|tailscale/.test(app) ? ["网络","links"]
++        : /mpv|music|vlc|spotify|video/.test(app) ? ["声音","audio"]
++        : /scrcpy|kdeconnect/.test(app) ? ["设备","mobile"]
++        : /idea|code|studio|terminal|ghostty|steam|game/.test(app) ? ["健康","health"] : ["控制","controls"]
++    function applyAction(verb) {
++        const id=win?.address
++        if (!id) return
++        popouts.hasCurrent=false
++        Hypr.action(verb,"--id",id)
++    }
+     Column {
+         id: child
++        width: Math.max(310,Tokens.sizes.bar.windowPreviewSize)
+
+         anchors.centerIn: parent
+         spacing: Tokens.spacing.medium
+@@ -46,6 +62,7 @@
+                 StyledText {
+                     Layout.fillWidth: true
+                     text: Hypr.activeToplevel?.title ?? ""
++                    textFormat: Text.PlainText
+                     font: Tokens.font.body.medium
+                     elide: Text.ElideRight
+                 }
+@@ -82,7 +99,60 @@
+             }
+         }
+
++        RowLayout {
++            width: parent.width
++            spacing: Tokens.spacing.extraSmall
++            TextButton {
++                Layout.fillWidth: true
++                text: root.win?.lastIpcObject.floating ? "平铺" : "浮动"
++                type: TextButton.Tonal
++                onClicked: root.applyAction("toggle-window-floating")
++            }
++            TextButton {
++                Layout.fillWidth: true
++                text: root.win?.lastIpcObject.fullscreen ? "还原" : "全屏"
++                type: TextButton.Tonal
++                onClicked: root.applyAction("fullscreen-window")
++            }
++            TextButton {
++                Layout.fillWidth: true
++                text: root.shortcut[0]
++                onClicked: {
++                    const dest=root.shortcut[1]
++                    root.popouts.hasCurrent=false
++                    WindowFactory.create(null,{initialPage:dest})
++                }
++            }
++        }
++        Repeater {
++            model: root.app ? Hypr.toplevels.values.filter(t=>t!==root.win && (t.lastIpcObject.class ?? "").toLowerCase()===root.app).slice(0,4) : []
++            StyledRect {
++                required property var modelData
++                width: child.width
++                implicitHeight: 34
++                radius: Tokens.rounding.medium
++                color: Colours.tPalette.m3surfaceContainerHigh
++                StyledText {
++                    anchors.fill: parent
++                    anchors.margins: Tokens.padding.small
++                    verticalAlignment: Text.AlignVCenter
++                    elide: Text.ElideRight
++                    textFormat: Text.PlainText
++                    text: parent.modelData?.title || "切换窗口"
++                    font: Tokens.font.body.small
++                }
++                StateLayer {
++                    radius: parent.radius
++                    onClicked: {
++                        const id=parent.modelData?.address
++                        if(id) Hypr.action("focus-window","--id",id)
++                        root.popouts.hasCurrent=false
++                    }
++                }
++            }
++        }
+         ClippingWrapperRectangle {
++            anchors.horizontalCenter: parent.horizontalCenter
+             color: "transparent"
+             radius: Tokens.rounding.medium
+
+--- a/services/Notifs.qml
++++ b/services/Notifs.qml
+@@ -16,11 +16,35 @@
+ Singleton {
+     id: root
+
+-    property list<NotifData> list: []
+-    readonly property list<NotifData> notClosed: list.filter(n => !n.closed)
+-    readonly property list<NotifData> popups: list.filter(n => n.popup)
++    property list<var> list: []
++    readonly property list<var> notClosed: list.filter(n => n && !n.closed)
++    readonly property list<var> popups: list.filter(n => n && n.popup && !n.closed)
+
+     property bool loaded
++    property var quietUntil: ({})
++    function matches(n, query) {
++        if (!n) return false
++        return !query || [n.appName,n.summary,n.body].join(" ").toLowerCase().includes(query)
++    }
++    function muted(app) {
++        return Number(quietUntil["app:"+app] || 0) > Date.now()
++    }
++    function toggleQuiet(app) {
++        const next=Object.assign({},quietUntil)
++        if(muted(app)) delete next["app:"+app]
++        else next["app:"+app]=Date.now()+1800000
++        quietUntil=next
++    }
++    Timer {
++        interval: 15000
++        repeat: true
++        running: Object.keys(root.quietUntil).length>0
++        onTriggered: {
++            const next=Object.assign({},root.quietUntil)
++            for (const k in next) if(next[k]<=Date.now()) delete next[k]
++            if (Object.keys(next).length!==Object.keys(root.quietUntil).length) root.quietUntil=next
++        }
++    }
+
+     function hasFullscreen(): bool {
+         for (const monitor of Hypr.monitors.values) {
+@@ -92,10 +116,10 @@
+             notif.tracked = true;
+
+             const comp = notifComp.createObject(root, {
+-                popup: root.shouldShowPopup(),
++                popup: root.shouldShowPopup() && !root.muted(notif.appName),
+                 notification: notif
+             });
+-            root.list = [comp, ...root.list];
++            if (comp) root.list = [comp, ...root.list];
+         }
+     }
+
+@@ -106,6 +130,7 @@
+         path: `${Paths.state}/notifs.json`
+         onLoaded: {
+             const data = JSON.parse(text());
++            const restored = [];
+             for (const notif of data) {
+                 const properties = Object.assign({}, notif);
+
+@@ -114,9 +139,10 @@
+                     properties.notificationId = properties.id;
+
+                 delete properties.id;
+-                root.list.push(notifComp.createObject(root, properties));
++                const entry = notifComp.createObject(root, properties);
++                if (entry) restored.push(entry);
+             }
+-            root.list.sort((a, b) => b.time - a.time);
++            root.list = [...root.list, ...restored].sort((a, b) => b.time - a.time);
+             root.loaded = true;
+         }
+         onLoadFailed: err => {
+@@ -134,7 +160,7 @@
+         description: "Clear all notifications"
+         onPressed: {
+             for (const notif of root.list.slice())
+-                notif.close();
++                notif?.close();
+         }
+     }
+
+@@ -151,7 +177,7 @@
+     IpcHandler {
+         function clear(): void {
+             for (const notif of root.list.slice())
+-                notif.close();
++                notif?.close();
+         }
+
+         function isDndEnabled(): bool {
+--- a/modules/dashboard/Notifications.qml
++++ b/modules/dashboard/Notifications.qml
+@@ -1,4 +1,7 @@
+ import QtQuick
++import QtQuick.Layouts
++import qs.components.controls
++import Caelestia.State
+ import Caelestia.Config
+ import qs.components
+ import qs.services
+@@ -19,7 +22,40 @@
+         radius: Tokens.rounding.large
+         color: Colours.tPalette.m3surfaceContainerLow
+
++        RowLayout {
++            id: tools
++            anchors.top: parent.top
++            anchors.left: parent.left
++            anchors.right: parent.right
++            anchors.margins: Tokens.padding.medium
++            spacing: Tokens.spacing.small
++            StyledTextField {
++                id: searchField
++                Layout.fillWidth: true
++                placeholderText: "搜索应用、通知标题或内容"
++                verticalPadding: Tokens.padding.small
++            }
++            TextButton {
++                visible: searchField.text.length>0
++                text: "重置"
++                type: TextButton.Tonal
++                onClicked: searchField.clear()
++            }
++            TextButton {
++                visible: Object.keys(Notifs.quietUntil).length>0
++                text: "恢复静音应用 · "+Object.keys(Notifs.quietUntil).length
++                type: TextButton.Tonal
++                onClicked: Notifs.quietUntil=({})
++            }
++            TextButton {
++                text: PersistentState.doNotDisturb ? "关闭勿扰" : "开启勿扰"
++                type: TextButton.Tonal
++                onClicked: PersistentState.doNotDisturb=!PersistentState.doNotDisturb
++            }
++        }
+         Sidebar.NotifDock {
++            anchors.topMargin: tools.height+Tokens.padding.medium*2
++            query: searchField.text.trim().toLowerCase()
+             props: Sidebar.Props {
+                 reloadableId: "dashboardNotifs"
+             }
+--- a/modules/sidebar/NotifDock.qml
++++ b/modules/sidebar/NotifDock.qml
+@@ -18,12 +18,13 @@
+
+     required property Props props
+     required property ScreenState screenState
+-    readonly property int notifCount: Notifs.list.reduce((acc, n) => n.closed ? acc : acc + 1, 0)
++    property string query: ""
++    readonly property int notifCount: Notifs.notClosed.filter(n=>Notifs.matches(n,query)).length
+
+     anchors.fill: parent
+     anchors.margins: Tokens.padding.medium
+
+-    Component.onCompleted: Notifs.list.forEach(n => n.popup = false)
++    Component.onCompleted: Notifs.popups.slice().forEach(n => { if (n) n.popup = false })
+
+     Item {
+         id: title
+@@ -110,7 +111,7 @@
+
+                 StyledText {
+                     Layout.alignment: Qt.AlignHCenter
+-                    text: Tr.tr("All up to date!")
++                    text: root.query ? "没有匹配的通知" : Tr.tr("All up to date!")
+                     color: Colours.palette.m3outlineVariant
+                     font: Tokens.font.headline.builders.small.width(90).build()
+                 }
+@@ -138,6 +139,7 @@
+
+             NotifDockList {
+                 id: notifList
++                query: root.query
+
+                 props: root.props
+                 screenState: root.screenState
+@@ -153,6 +155,7 @@
+         triggeredOnStart: true
+         interval: Math.max(15, Math.min(80, 69.8 - 12.3 * Math.log(Notifs.notClosed.length)))
+         onTriggered: {
++            if (root.query) { stop(); return }
+             const first = Notifs.notClosed[0];
+             if (!first) {
+                 stop();
+@@ -187,6 +190,7 @@
+
+             icon: "clear_all"
+             font: Tokens.font.icon.large
++            visible: !root.query
+             onClicked: clearTimer.start()
+
+             Elevation {
+--- a/modules/sidebar/NotifDockList.qml
++++ b/modules/sidebar/NotifDockList.qml
+@@ -11,6 +11,7 @@
+     id: root
+
+     required property Props props
++    property string query: ""
+     required property Flickable container
+     required property ScreenState screenState
+
+@@ -39,9 +40,9 @@
+         values: {
+             const map = new Map();
+             for (const n of Notifs.notClosed)
+-                map.set(n.appName, null);
++                if (Notifs.matches(n,root.query)) map.set(n.appName, null);
+             for (const n of Notifs.list)
+-                map.set(n.appName, null);
++                if (Notifs.matches(n,root.query)) map.set(n.appName, null);
+             return [...map.keys()];
+         }
+     }
+@@ -105,7 +106,7 @@
+                 repeat: true
+                 triggeredOnStart: true
+                 onTriggered: {
+-                    const notifs = Notifs.notClosed.filter(n => n.appName === notif.modelData);
++                    const notifs = Notifs.notClosed.filter(n => n.appName === notif.modelData && Notifs.matches(n,root.query));
+                     if (notifs.length === 0) {
+                         stop();
+                         return;
+@@ -118,6 +119,7 @@
+
+             NotifGroup {
+                 id: notifInner
++                query: root.query
+
+                 modelData: notif.modelData
+                 props: root.props
+--- a/modules/sidebar/NotifGroup.qml
++++ b/modules/sidebar/NotifGroup.qml
+@@ -6,6 +6,7 @@
+ import Quickshell.Services.Notifications
+ import Caelestia.Config
+ import qs.components
++import qs.components.controls
+ import qs.components.effects
+ import qs.services
+ import qs.utils
+@@ -18,7 +19,8 @@
+     required property Flickable container
+     required property ScreenState screenState
+
+-    readonly property list<var> notifs: Notifs.list.filter(n => n.appName === modelData)
++    property string query: ""
++    readonly property list<var> notifs: Notifs.list.filter(n => n && n.appName === modelData && Notifs.matches(n,root.query))
+     readonly property list<var> activeNotifs: notifs.filter(n => !n.closed)
+     readonly property int notifCount: activeNotifs.length
+     readonly property string image: activeNotifs.find(n => n.image.length > 0)?.image ?? ""
+@@ -179,6 +181,11 @@
+                     elide: Text.ElideRight
+                 }
+
++                TextButton {
++                    text: Notifs.muted(root.modelData) ? "恢复提醒" : "静音 30 分"
++                    type: TextButton.Tonal
++                    onClicked: Notifs.toggleQuiet(root.modelData)
++                }
+                 StyledText {
+                     animate: true
+                     text: root.activeNotifs[0]?.timeStr ?? ""
+--- a/modules/notifications/Content.qml
++++ b/modules/notifications/Content.qml
+@@ -69,7 +69,7 @@
+             id: list
+
+             model: ScriptModel {
+-                values: Notifs.popups.filter(n => !n.closed)
++                values: Notifs.popups.filter(n => n && !n.closed)
+             }
+
+             anchors.fill: parent
+@@ -207,7 +207,7 @@
+             Notification {
+                 id: notif
+
+-                modelData: wrapper.modelData
++                sourceData: wrapper.modelData
+                 implicitWidth: root.implicitWidth - root.padding - root.clampedPadding
+             }
+         }
+--- a/modules/notifications/Notification.qml
++++ b/modules/notifications/Notification.qml
+@@ -15,7 +15,15 @@
+ StyledRect {
+     id: root
+
+-    required property NotifData modelData
++    required property NotifData sourceData
++    // Keep the same entry locked through ListView.delayRemove, even if the role resets.
++    property NotifData heldData
++    readonly property var modelData: heldData ?? sourceData ?? emptyEntry
++    readonly property var emptyEntry: ({
++        image: "", appIcon: "", body: "", summary: "", appName: "", timeStr: "",
++        urgency: NotificationUrgency.Normal, actions: [], hints: ({})
++    })
++    enabled: !!(heldData ?? sourceData)
+     readonly property bool hasImage: modelData.image.length > 0
+     readonly property bool hasAppIcon: modelData.appIcon.length > 0
+     readonly property int bodyTextFormat: /[<*_`#\[\]]/.test(modelData.body) ? Text.MarkdownText : Text.PlainText
+@@ -30,9 +38,10 @@
+     x: implicitWidth
+     Component.onCompleted: {
+         x = 0;
+-        modelData.lock(this);
++        heldData = sourceData;
++        heldData?.lock(this);
+     }
+-    Component.onDestruction: modelData.unlock(this)
++    Component.onDestruction: heldData?.unlock(this)
+
+     Behavior on x {
+         Anim {
+@@ -49,24 +58,24 @@
+         acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+         preventStealing: true
+
+-        onEntered: root.modelData.timer.stop()
++        onEntered: root.modelData.timer?.stop()
+         onExited: {
+             if (!pressed)
+-                root.modelData.timer.start();
++                root.modelData.timer?.start();
+         }
+
+         drag.target: parent
+         drag.axis: Drag.XAxis
+
+         onPressed: event => {
+-            root.modelData.timer.stop();
++            root.modelData.timer?.stop();
+             startY = event.y;
+             if (event.button === Qt.MiddleButton)
+-                root.modelData.close();
++                root.heldData?.close();
+         }
+         onReleased: event => {
+             if (!containsMouse)
+-                root.modelData.timer.start();
++                root.modelData.timer?.start();
+
+             if (Math.abs(root.x) < root.implicitWidth * Config.notifs.clearThreshold)
+                 root.x = 0;
+@@ -82,7 +91,7 @@
+         }
+         onClicked: event => {
+             if (event.button === Qt.LeftButton)
+-                root.modelData.activate();
++                root.heldData?.activate();
+         }
+
+         Item {
+@@ -207,7 +216,7 @@
+                         centerY: progressIndicator.height / 2
+
+                         startAngle: -90
+-                        sweepAngle: ((root.modelData.hints.value ?? 0) / 100) * 360
++                        sweepAngle: ((root.modelData.hints?.value ?? 0) / 100) * 360
+
+                         Behavior on sweepAngle {
+                             Anim {
+@@ -468,7 +477,7 @@
+                     inactiveOnColour: root.modelData.urgency === NotificationUrgency.Critical ? Colours.palette.m3onSecondary : Colours.palette.m3onSurfaceVariant
+                     icon: "close"
+                     padding: Tokens.padding.extraSmall
+-                    onClicked: root.modelData.close()
++                    onClicked: root.heldData?.close()
+                 }
+
+                 Repeater {
+@@ -483,7 +492,7 @@
+                         inactiveColour: root.modelData.urgency === NotificationUrgency.Critical ? Colours.palette.m3secondary : Colours.layer(Colours.palette.m3surfaceContainerHighest, 2)
+                         inactiveOnColour: root.modelData.urgency === NotificationUrgency.Critical ? Colours.palette.m3onSecondary : Colours.palette.m3onSurfaceVariant
+                         text: modelData.text
+-                        onClicked: modelData.identifier === "default" ? root.modelData.activate() : modelData.invoke()
++                        onClicked: modelData.identifier === "default" ? root.heldData?.activate() : modelData.invoke()
+
+                         label.horizontalAlignment: Text.AlignHCenter
+                         label.anchors.left: left
