@@ -175,13 +175,7 @@ def links():
         if device!='lo': row(device,name)
     row('DNS',read('nmcli','-g','IP4.DNS','device','show','wlan0') or '自动',
         [cmd('刷新缓存','清空本机 DNS 缓存','resolvectl','flush-caches')] if read('systemctl','is-active','systemd-resolved') else [])
-    service('tailscaled.service','Tailscale 守护进程',True)
-    status=read('tailscale','status','--json')
-    if status:
-        obj=json.loads(status)
-        row('Tailscale',obj['BackendState']+'  ·  '+', '.join(obj.get('TailscaleIPs') or []))
-        for peer in (obj.get('Peer') or {}).values():
-            row(peer['HostName'],('在线' if peer['Online'] else '离线')+'  ·  '+peer['TailscaleIPs'][0])
+    row('Tailscale','设备、连接诊断、DNS 与路由',[jump('管理','tailnet')])
     row('FlClash 隧道','已激活' if P('/sys/class/net/FlClash').exists() else '未激活',[jump('自启管理','startup')])
 
 def units():
@@ -507,7 +501,10 @@ def lights():
     for name,cls in core.EFFECTS.items():
         row(cls.label,name,[] if name==effect else [action('切换',version+'effect:'+name,update('effect',name))],hero=name==effect)
 
-pages=dict(aether=aether,visibility=visibility,lights=lights,home=home,display=display,hardware=hardware,links=links,units=units,tasks=tasks,
+def tailnet():
+    runpy.run_path(str(CFG/'tailnet.py'))['render'](globals())
+
+pages=dict(tailnet=tailnet,aether=aether,visibility=visibility,lights=lights,home=home,display=display,hardware=hardware,links=links,units=units,tasks=tasks,
            storage=storage,packages=packages,startup=startup,tuning=tuning,
            mobile=mobile,security=security,logs=logs,backups=backups)
 

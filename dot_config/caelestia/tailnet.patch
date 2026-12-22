@@ -1,0 +1,256 @@
+--- a/modules/island/ActivityIsland.qml
++++ b/modules/island/ActivityIsland.qml
+@@ -64,6 +64,13 @@
+         dismiss.restart()
+     }
+
++    Connections {
++        target: TailnetStatus
++        function onChanged(statusText: string, symbol: string): void {
++            root.flash("tailscale",symbol,"Tailscale",statusText,2200,2)
++        }
++    }
++
+     function power(plugged, percent) {
+         flash("power", plugged ? "bolt" : "battery_full", plugged ? "已接通电源" : "使用电池",
+               percent + "%", 1900, 1)
+--- a/modules/nexus/PageCompRegistry.qml
++++ b/modules/nexus/PageCompRegistry.qml
+@@ -194,6 +194,7 @@
+             }
+         },
+
++        Component { ControlPage { section: "tailnet"; heading: "Tailscale" } },
+         // About
+         Component {
+             StackPage {
+--- a/modules/nexus/PageRegistry.qml
++++ b/modules/nexus/PageRegistry.qml
+@@ -57,7 +57,7 @@
+         {"slug": "visibility", "label": "应用可见性", "icon": "visibility", "description": "系统菜单显示与隐藏", "category": "system", "aliases": "Aether NoDisplay 隐藏 yingyongkejianxing yyjx xitongcaidanxianshiyuyincang xcdxyc aethernodisplayyincang anyc"},
+         {"slug": "display", "label": "屏幕与刷新率", "icon": "desktop_windows", "description": "分辨率、缩放与 VRR", "category": "system", "aliases": "显示器 排列 dpi 帧率 pingmuyushuaxinlu pmysxl fenbianlusuofangyuvrr fblsv xianshiqipailiedpizhenlu xpldzl"},
+         {"slug": "tuning", "label": "动效与改键", "icon": "tune", "description": "窗口动画、快捷键编辑", "category": "system", "aliases": "niri 键盘 按键 dongxiaoyugaijian dxyg chuangkoudonghuakuaijiejianbianji ckdhkjjbj nirijianpananjian njpaj"},
+-        {"slug": "links", "label": "校园网与隧道", "icon": "router", "description": "自动登录、DNS、Tailscale", "category": "system", "aliases": "FlClash 代理 校园网 热点 密码 凭据 xiaoyuanwangyusuidao xywysd zidongdengludnstailscale zdddt flclashdailixiaoyuanwangredianmimapingju fdlxywrmmpj"},
++        {"slug": "links", "label": "校园网与隧道", "icon": "router", "description": "自动登录、DNS、FlClash", "category": "system", "aliases": "FlClash 代理 校园网 热点 密码 凭据 xiaoyuanwangyusuidao xywysd zidongdengludnstailscale zdddt flclashdailixiaoyuanwangredianmimapingju fdlxywrmmpj"},
+         {"slug": "mobile", "label": "手机与平板", "icon": "smartphone", "description": "ADB、设备电量与文件", "category": "system", "aliases": "安卓 红米 一加 K60 传输 shoujiyupingban sjpb adbshebeidianliangyuwenjian asbdlywj anzhuohongmiyijiak60chuanshu azhmyjkcs"},
+         {"slug": "hardware", "label": "硬件与电池", "icon": "memory", "description": "温度、显卡与 USB 设备", "category": "system", "aliases": "GPU 手柄 充电 健康度 yingjianyudianchi yydc wenduxiankayuusbshebei wxyusb gpushoubingchongdianjiankangdu gsbcdjkd"},
+         {"slug": "storage", "label": "存储空间", "icon": "hard_drive", "description": "磁盘、挂载与缓存", "category": "system", "aliases": "Windows 分区 硬盘 清理 cunchukongjian cck cipanguazaiyuhuancun cpgzyhc windowsfenquyingpanqingli wfqyql"},
+@@ -95,6 +95,8 @@
+             category: "shell"
+         },
+
++        {slug:"tailnet", label:"Tailscale", icon:"hub", category:"connectivity",
++         description:"设备、连接诊断、出口节点与 Serve", aliases:"组网 异地网络 VPN 节点 设备 DNS 直连 中继 subnet route magicdns zuwang tailscale ts"},
+         // About
+         {slug: "about", aliases: "guanyu gy about ",
+             label: Tr.tr("About"),
+--- a/modules/nexus/navpane/NavLocations.qml
++++ b/modules/nexus/navpane/NavLocations.qml
+@@ -29,7 +29,7 @@
+         ["个性化","palette",["style","panels","island"]],
+         ["桌面与交互","view_carousel",["windows","tuning","keys","input","ime"]],
+         ["设备","devices",["display","audio","bluetooth","lights","hardware"]],
+-        ["网络","wifi",["network","links"]],
++        ["网络","wifi",["network","links","tailnet"]],
+         ["应用","apps",["apps","visibility","startup","packages"]],
+         ["系统","settings",["power","storage","tasks","units","security","services","region"]],
+         ["高级","build",["aether","mobile","backups","logs","about"]]
+--- a/modules/nexus/pages/ControlPage.qml
++++ b/modules/nexus/pages/ControlPage.qml
+@@ -38,6 +38,7 @@
+     }
+     readonly property bool overview: section==="home"
+     function glyph(r) {
++        if (r.symbol) return r.symbol
+         const t=r.title
+         const icons={"桌面与输入":"keyboard","Caelestia Shell":"restart_alt","应用可见性":"visibility",
+             "键盘与外设":"keyboard","主配置":"description","自启动":"rocket_launch","快捷键":"keyboard_command_key",
+@@ -101,6 +102,7 @@
+         failed=!!result.error
+         message=result.error || result.message || ""
+         if (result.rows) {
++            if (root.section==="tailnet" && root.message) TailnetStatus.refresh()
+             if (root.section==="aether") search.clear()
+             const pos=root.section==="aether" || root.section==="packages" ? 0 : list.contentY-list.originY
+             rows=result.rows
+@@ -108,6 +110,20 @@
+         }
+     }
+     Component.onCompleted: root.request({})
++    Connections {
++        target: TailnetStatus
++        enabled: root.section==="tailnet"
++        function onModeChanged(): void { updateTailnet.restart() }
++        function onSnapshotChanged(): void { updateTailnet.restart() }
++    }
++    Timer {
++        id: updateTailnet
++        interval: 300
++        onTriggered: {
++            if (root.busy || root.confirmation) restart()
++            else root.request({})
++        }
++    }
+     Timer {
+         interval: 15000
+         repeat: true
+--- a/modules/nexus/pages/panels/UtilitiesPanel.qml
++++ b/modules/nexus/pages/panels/UtilitiesPanel.qml
+@@ -10,7 +10,7 @@
+
+     function isToggleOn(id: string): bool {
+         const item = Config.utilities.quickToggles.values.find(t => t.id === id);
+-        return item?.enabled ?? false;
++        return item?.enabled ?? (id==="tailscale");
+     }
+
+     function setToggleOn(id: string, on: bool): void {
+@@ -119,6 +119,14 @@
+         }
+
+         ToggleRow {
++            text: "Tailscale"
++            subtext: "点击连接，连续点击两次断开"
++            disabled: !Config.utilities.cards.quickToggles
++            checked: root.isToggleOn("tailscale")
++            onToggled: root.setToggleOn("tailscale", checked)
++        }
++
++        ToggleRow {
+             text: "电源模式"
+             subtext: "依次切换节能、平衡和高性能"
+             disabled: !Config.utilities.cards.quickToggles
+--- a/modules/utilities/cards/Toggles.qml
++++ b/modules/utilities/cards/Toggles.qml
+@@ -22,7 +22,8 @@
+     readonly property var quickToggles: {
+         const seenIds = new Set();
+
+-        return Config.utilities.quickToggles.values.filter(item => {
++        const all=Config.utilities.quickToggles.values
++        const visibleItems=all.filter(item => {
+             if (!item.enabled || seenIds.has(item.id))
+                 return false;
+
+@@ -33,7 +34,9 @@
+
+             seenIds.add(item.id);
+             return true;
+-        });
++        })
++        if (!all.some(entry=>entry.id==="tailscale")) visibleItems.push({id:"tailscale",enabled:true})
++        return visibleItems
+     }
+     readonly property int splitIndex: Math.ceil(quickToggles.length / 2)
+     readonly property bool needExtraRow: quickToggles.length > 6
+@@ -51,7 +54,7 @@
+         spacing: Tokens.spacing.medium
+
+         StyledText {
+-            text: Tr.tr("Quick toggles") + (root.quickToggles.some(t=>t.id==="gameMode") ? "  ·  "+ProfileCycle.title : "")
++            text: TailnetStatus.armed ? "再点一次断开 Tailscale" : Tr.tr("Quick toggles") + (root.quickToggles.some(t=>t.id==="gameMode") ? "  ·  "+ProfileCycle.title : "")
+             font: Tokens.font.body.medium
+         }
+
+@@ -149,6 +152,19 @@
+                     }
+                 }
+                 DelegateChoice {
++                    roleValue: "tailscale"
++                    delegate: Toggle {
++                        icon: TailnetStatus.armed ? "link_off" : TailnetStatus.busy ? "sync" : TailnetStatus.glyph
++                        isToggle: false
++                        checked: TailnetStatus.online
++                        disabled: TailnetStatus.busy
++                        inactiveOnColour: Colours.palette.m3onSurfaceVariant
++                        Accessible.name: "Tailscale · "+TailnetStatus.label
++                        onClicked: TailnetStatus.toggle()
++                        Component.onDestruction: TailnetStatus.cancel()
++                    }
++                }
++                DelegateChoice {
+                     roleValue: "vpn"
+                     delegate: Toggle {
+                         icon: "vpn_key"
+--- /dev/null
++++ b/services/TailnetStatus.qml
+@@ -0,0 +1,79 @@
++pragma Singleton
++import QtQuick
++import Quickshell
++import Quickshell.Io
++import Caelestia
++
++Singleton {
++    id: root
++    property string mode: ""
++    property string snapshot: ""
++    readonly property bool online: mode==="online"
++    readonly property bool busy: job.running
++    readonly property bool armed: confirm.running
++    readonly property string label: ({online:"已连接",offline:"控制服务器失联",stopped:"已断开",missing:"服务不可用",login:"需要登录",starting:"正在连接"})[mode] ?? "正在检测"
++    readonly property string glyph: online ? "hub" : mode==="stopped" ? "link_off" : "sync_problem"
++    signal changed(string statusText, string symbol)
++
++    function refresh(): void {
++        if (!probe.running && !job.running) probe.running=true
++    }
++    function cancel(): void { confirm.stop() }
++    function toggle(): void {
++        if (busy) return
++        if (mode==="online" || mode==="offline") {
++            if (!armed) {
++                confirm.start()
++                Toaster.toast("Tailscale","再次点击以断开，远程访问将中断","link_off")
++                return
++            }
++            confirm.stop()
++            job.key="ts-down"
++        } else if (mode==="stopped") job.key="ts-up"
++        else {
++            Toaster.toast("Tailscale",label+"，请到网络设置检查","info")
++            return
++        }
++        job.stdinEnabled=true
++        job.running=true
++    }
++    Timer { id: confirm; interval: 4000 }
++    Timer { running: true; repeat: true; interval: 15000; triggeredOnStart: true; onTriggered: root.refresh() }
++    Timer { id: settle; interval: 2500; onTriggered: root.refresh() }
++    Process {
++        id: probe
++        command: ["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/tailnet.py"]
++        stdout: SplitParser {
++            onRead: line=>{
++                const fields=line.trim().split("|")
++                const next=fields[0]
++                if (fields.length>1 && !root.busy) root.snapshot=fields[1]
++                if (!next || next===root.mode || root.busy) return
++                const previous=root.mode
++                root.mode=next
++                confirm.stop()
++                if (previous && next!=="starting") root.changed(root.label,root.glyph)
++                if (next==="starting") settle.restart()
++            }
++        }
++    }
++    Process {
++        id: job
++        property string key
++        command: ["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/control-center.py","tailnet"]
++        onStarted: {
++            write(JSON.stringify({key:key})+"\n")
++            stdinEnabled=false
++        }
++        stdout: SplitParser {
++            onRead: line=>{
++                if (!line.trim()) return
++                try {
++                    const result=JSON.parse(line)
++                    if (result.error) Toaster.toast("Tailscale",result.error,"error")
++                } catch(e) { Toaster.toast("Tailscale","请刷新检查连接状态","info") }
++            }
++        }
++        onExited: { confirm.stop(); settle.restart(); Qt.callLater(root.refresh) }
++    }
++}
