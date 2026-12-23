@@ -40,9 +40,7 @@ def terminate():
         child.wait()
     child = None
 
-def capture(path):
-    import io
-    from PIL import Image
+def select_region():
     time.sleep(.32)
     region = run(['slurp','-f','%x %y %w %h'], timeout=90).decode().split()
     x,y,w,h = map(int,region)
@@ -55,6 +53,12 @@ def capture(path):
             break
     else:
         raise Problem('请在同一块屏幕内框选')
+    return name,p,x,y,w,h
+
+def capture(path):
+    import io
+    from PIL import Image
+    name,p,x,y,w,h = select_region()
     raw = run(['grim','-s','1','-g',f'{x},{y} {w}x{h}','-'])
     im = Image.open(io.BytesIO(raw)).convert('RGB')
     im.thumbnail((1600,1200))
@@ -160,10 +164,7 @@ def finish(*_):
     global finish_voice
     finish_voice=True
 
-def listen(wake):
-    global child, finish_voice
-    finish_voice=False
-    segments=[]
+def recognizer():
     lib=ct.CDLL(str(ASSETS/'libvosk.so'))
     ptr, string, num = ct.c_void_p,ct.c_char_p,ct.c_int
     def api(name,result,*args):
@@ -178,6 +179,14 @@ def listen(wake):
     feed=api('recognizer_accept_waveform',num,ptr,string,num)
     result=api('recognizer_result',string,ptr)
     final=api('recognizer_final_result',string,ptr)
+    return api,model,rec,feed,result,final
+
+def listen(wake):
+    global child, finish_voice
+    finish_voice=False
+    segments=[]
+    ptr=ct.c_void_p
+    api,model,rec,feed,result,final=recognizer()
     try:
         child=sp.Popen(['parec','--raw','--format=s16le','--rate=16000','--channels=1','--latency-msec=80'],
             stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)

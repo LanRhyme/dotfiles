@@ -1,0 +1,220 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -205,13 +205,76 @@
+     Connections {
+         target: Audio
+         function onSourceMutedChanged() {
++            if (Audio.sourceMuted && root.live) root.endLive("已静音 · 会话结束")
+             if (Audio.sourceMuted && (root.hearing || root.phase==="finishing")) root.voiceNotice("麦克风已静音 · 未发送")
+         }
+         function onSourceChanged() {
++            if (root.live) root.endLive("麦克风已切换 · 会话结束")
+             if (root.hearing || root.phase==="finishing") root.voiceNotice("麦克风已切换 · 未发送")
+         }
+     }
+     property bool shortcutReady: false
++    readonly property bool live: phase==="live"
++    property int liveTurns: 0
++    property int changes: 0
++    property bool selected: false
++    property var liveRect: null
++    function startLive() {
++        if (!opened || !loaded || busy || locked || working || liveJob.running || voiceJob.running) return
++        if (!Audio.source?.ready || Audio.sourceMuted) {hint="请先检查麦克风或解除静音";return}
++        if (go && !models[modelId]) {hint="请先选择可用的视觉模型";return}
++        dismiss.stop()
++        leave.stop()
++        pinned=picking=opened=overEdge=false
++        stop()
++        answer=question=usage=""
++        selected=false
++        liveTurns=changes=0
++        phase="live"
++        note="请框选共享区域"
++        liveJob.running=true
++    }
++    function interruptLive() {
++        if (live && liveJob.running && selected) liveJob.write("interrupt\n")
++    }
++    function endLive(message) {
++        if (!live) return
++        if (liveJob.running) liveJob.signal(15)
++        phase=answer ? "done" : "notice"
++        note=message
++        dismiss.interval=5000
++        dismiss.restart()
++    }
++    Process {
++        id:liveJob
++        stdinEnabled:true
++        command:["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/meowdive/live.py"]
++        onStarted: {
++            if (!root.live || root.locked) {liveJob.signal(15);return}
++            liveJob.write(JSON.stringify({provider:root.go?"go":"codex",model:root.modelId,token:root.go?root.secret:""})+"\n")
++            root.secret=""
++        }
++        stdout: SplitParser {
++            onRead: line => {
++                if (!root.live || root.locked) return
++                try {
++                    const data=JSON.parse(line)
++                    if (data.error) {root.endLive(data.error);return}
++                    if (data.screen) {root.monitor=data.screen;root.liveRect=data.rect;root.selected=true}
++                    if (data.status) root.note=data.status
++                    if (data.turns) root.liveTurns=data.turns
++                    if (data.changes) root.changes=data.changes
++                    if (data.answer) {
++                        root.answer=data.answer
++                        root.question=data.question
++                        root.usage=data.usage
++                        root.hint="实时会话 · 已停止共享，保留最后一轮回答"
++                    }
++                } catch (_) {root.endLive("无法读取实时会话")}
++            }
++        }
++        onExited:root.endLive("会话已结束")
++    }
+     property string phase: ""
+     property string note: ""
+     property string speech: ""
+@@ -220,11 +283,12 @@
+     property real peak: 0
+     property int seconds: 0
+     readonly property bool hearing: phase === "listening" || phase === "starting"
+-    readonly property bool working: hearing || phase === "finishing" || phase === "sending"
++    readonly property bool working: live || hearing || phase === "finishing" || phase === "sending"
+
+     function dismissVoice() {
+         dismiss.stop()
+         phase = note = speech = ""
++        if (liveJob.running) liveJob.signal(15)
+         if (voiceJob.running) voiceJob.signal(15)
+     }
+     function voiceNotice(message) {
+@@ -266,11 +330,12 @@
+     }
+     function rightCtrl() {
+         if (locked) return
++        if (live) {interruptLive();return}
+         if (hearing) finishVoice()
+         else if (!working) beginVoice(false)
+     }
+     function voiceReply(data) {
+-        if (locked || !working) return
++        if (locked || live || !working) return
+         if (data.error || data.needKey) {
+             voiceNotice(data.error || "请检查 Go 专用密钥或订阅权限")
+             return
+@@ -325,7 +390,7 @@
+                 catch (_) { root.voiceNotice("无法读取语音结果") }
+             }
+         }
+-        onExited: if (root.working) root.voiceNotice("语音进程已结束")
++        onExited: if (!root.live && root.working) root.voiceNotice("语音进程已结束")
+     }
+     Timer { id:dismiss; onTriggered:root.dismissVoice() }
+     Timer { interval:1000; repeat:true; running:root.phase==="listening"; onTriggered:root.seconds++ }
+@@ -339,7 +404,7 @@
+         WlrLayershell.keyboardFocus:WlrKeyboardFocus.None
+         anchors.bottom:true
+         margins.bottom:32
+-        implicitWidth:Math.min(382,screen.width-32)
++        implicitWidth:Math.min(root.live ? 440 : 382,screen.width-32)
+         implicitHeight:60
+         StyledRect {
+             id:pill
+@@ -354,7 +419,7 @@
+                 anchors.rightMargin:10
+                 spacing:8
+                 MaterialIcon {
+-                    text:root.hearing ? "mic" : root.phase==="done" ? "check_circle" : root.phase==="notice" ? "info" : "auto_awesome"
++                    text:root.live ? "screen_share" : root.hearing ? "mic" : root.phase==="done" ? "check_circle" : root.phase==="notice" ? "info" : "auto_awesome"
+                     color:Colours.palette.m3primary
+                 }
+                 ColumnLayout {
+@@ -364,6 +429,13 @@
+                         Layout.fillWidth:true
+                         elide:Text.ElideRight
+                         text:root.note
++                    }
++                    StyledText {
++                        visible:root.live
++                        Layout.fillWidth:true
++                        elide:Text.ElideRight
++                        text:(root.go ? "Go" : "Codex") + (root.selected ? " · 选区变化 "+root.changes+" · 已发 "+root.liveTurns+"/12" : " · 说完自动发送选区与文字")
++                        color:Colours.palette.m3onSurfaceVariant
+                         font:Tokens.font.label.large
+                     }
+                     RowLayout {
+@@ -385,6 +457,11 @@
+                     }
+                 }
+                 UI.Action {
++                    visible:root.live && root.selected
++                    text:"打断"
++                    onClicked:root.interruptLive()
++                }
++                UI.Action {
+                     visible:root.hearing || root.phase==="done"
+                     text:root.phase==="done" ? "查看" : "结束发送"
+                     active:true
+@@ -394,10 +471,11 @@
+                     }
+                 }
+                 UI.Action {
+-                    glyph:"close"
+-                    subtle:true
+-                    Accessible.name:root.hearing ? "取消录音，不发送" : "关闭"
+-                    onClicked:root.dismissVoice()
++                    glyph:root.live ? "stop" : "close"
++                    text:root.live ? "结束" : ""
++                    subtle:!root.live
++                    Accessible.name:root.live ? "结束共享和收音" : root.hearing ? "取消录音，不发送" : "关闭"
++                    onClicked:root.live ? root.endLive("会话已结束") : root.dismissVoice()
+                 }
+             }
+         }
+@@ -655,6 +733,7 @@
+                 }
+                 RowLayout {
+                     UI.Action { text:"说话"; glyph:"mic"; enabled:!root.busy; onClicked:root.beginVoice(false) }
++                    UI.Action { text:"实时会话"; glyph:"screen_share"; enabled:root.loaded && !root.busy; onClicked:root.startLive() }
+                     UI.Action { text:"唤醒"; glyph:"hearing"; enabled:!root.busy; onClicked:root.beginVoice(true) }
+                     Item { Layout.fillWidth:true }
+                     UI.Action {
+@@ -669,13 +748,14 @@
+                     Layout.fillWidth:true
+                     wrapMode:Text.Wrap
+                     color:root.listening ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+-                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : (root.shortcutReady ? "双击右 Ctrl 开始，再双击发送本次语音" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
++                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : (root.shortcutReady ? "双击右 Ctrl 听写 · 实时会话每轮自动发送选区与文字" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
+                 }
+             }
+         }
+     }
+     Variants {
+-        model: root.marking && root.canMark && !root.locked ? Quickshell.screens.filter(s=>s.name===root.shot.screen) : []
++        model: root.live && root.selected && !root.locked ? Quickshell.screens.filter(s=>s.name===root.monitor)
++             : root.marking && root.canMark && !root.locked ? Quickshell.screens.filter(s=>s.name===root.shot.screen) : []
+         StyledWindow {
+             id: overlay
+             required property ShellScreen modelData
+@@ -686,15 +766,15 @@
+             WlrLayershell.keyboardFocus:WlrKeyboardFocus.None
+             mask:Region {}
+             anchors { left:true; top:true; right:true; bottom:true }
+-            readonly property var rect:root.shot ?? ({x:0,y:0,w:0,h:0})
+-            readonly property var b:root.canMark ? root.box : [0,0,0,0]
++            readonly property var rect:(root.live ? root.liveRect : root.shot) ?? ({x:0,y:0,w:0,h:0})
++            readonly property var b:root.live ? [0,0,1000,1000] : root.canMark ? root.box : [0,0,0,0]
+             Rectangle {
+                 x:overlay.rect.x+overlay.rect.w*overlay.b[0]/1000-4
+                 y:overlay.rect.y+overlay.rect.h*overlay.b[1]/1000-4
+                 width:Math.max(12,overlay.rect.w*(overlay.b[2]-overlay.b[0])/1000+8)
+                 height:Math.max(12,overlay.rect.h*(overlay.b[3]-overlay.b[1])/1000+8)
+                 radius:10
+-                color:Qt.alpha(Colours.palette.m3primary,0.13)
++                color:root.live ? "transparent" : Qt.alpha(Colours.palette.m3primary,0.13)
+                 border.width:3; border.color:Colours.palette.m3primary
+                 Rectangle {
+                     anchors.fill:parent; anchors.margins:-2
