@@ -1,19 +1,199 @@
+--- /dev/null
++++ b/modules/dive/parts/CountRing.qml
+@@ -0,0 +1,29 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import QtQuick.Shapes
++import Caelestia.Config
++import qs.components
++import qs.services
++
++Item {
++    id:ring
++    required property int seconds
++    implicitWidth:32
++    implicitHeight:32
++    Shape {
++        anchors.fill:parent
++        ShapePath {
++            fillColor:"transparent"
++            strokeWidth:2
++            strokeColor:Colours.palette.m3primary
++            capStyle:ShapePath.RoundCap
++            PathAngleArc {
++                centerX:16; centerY:16;radiusX:14;radiusY:14
++                startAngle:-90;sweepAngle:ring.seconds*12
++            }
++        }
++    }
++    StyledText {anchors.centerIn:parent;text:ring.seconds;font:Tokens.font.label.small}
++    Accessible.name:"剩余 "+ring.seconds+" 秒，超时取消"
++}
+--- /dev/null
++++ b/modules/dive/parts/DiveAction.qml
+@@ -0,0 +1,58 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import QtQuick.Shapes
++import Caelestia.Config
++import qs.components
++import qs.services
++
++Rectangle {
++    id:button
++    property string glyph:""
++    property string text:""
++    property bool active:false
++    property bool subtle:false
++    property bool tonal:false
++    readonly property color ink: active ? (tonal ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onPrimary)
++        : control.containsMouse ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++    signal clicked()
++    implicitHeight:34
++    implicitWidth:Math.max(34,buttonTitle.implicitWidth+(glyph ? 20 : 0)+(text ? (glyph ? 24 : 20) : 12))
++    radius:height/2
++    color:active ? (tonal ? Colours.palette.m3primaryContainer : Colours.palette.m3primary)
++        : control.containsMouse ? Colours.palette.m3secondaryContainer : subtle ? "transparent" : Colours.palette.m3surfaceContainerHighest
++    function syncOpacity() { opacity=button.enabled ? 1 : .45 }
++    onEnabledChanged:syncOpacity()
++    Component.onCompleted:syncOpacity()
++    scale:control.pressed ? .95 : 1
++    Behavior on color {ColorAnimation {duration:140}}
++    Behavior on scale {NumberAnimation {duration:115}}
++    activeFocusOnTab:true
++    border.width:activeFocus ? 1 : 0
++    border.color:Colours.palette.m3outline
++    Accessible.role:Accessible.Button
++    Accessible.name:text || glyph
++    Accessible.onPressAction:if (button.enabled) button.clicked()
++    Keys.onReturnPressed:button.clicked()
++    Keys.onSpacePressed:button.clicked()
++    RowLayout {
++        anchors.centerIn:parent
++        width:Math.min(parent.width-8,implicitWidth)
++        spacing:4
++        MaterialIcon {visible:!!button.glyph;text:button.glyph;color:button.ink;fill:button.active ? 1 : 0}
++        StyledText {
++            id:buttonTitle
++            visible:!!button.text
++            text:button.text
++            color:button.ink
++            elide:Text.ElideRight
++            Layout.minimumWidth:0
++            font:Tokens.font.label.medium
++        }
++    }
++    MouseArea {
++        id:control
++        anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
++        onClicked:button.clicked()
++    }
++}
+--- /dev/null
++++ b/modules/dive/parts/Drop.qml
+@@ -0,0 +1,88 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import QtQuick.Shapes
++import Caelestia.Config
++import qs.components
++import qs.services
++
++Item {
++    id:drop
++    property bool animate:false
++    property string stateName:"idle"
++    property real level:0
++    readonly property bool listening:stateName==="listen"
++    readonly property bool thinking:stateName==="think"
++    readonly property color ink: stateName==="error" ? Colours.palette.m3error : stateName==="ready" ? Colours.palette.m3tertiary : Colours.palette.m3primary
++    implicitWidth:36
++    implicitHeight:36
++    Item {
++        anchors.centerIn:parent
++        width:36; height:36
++        scale:Math.min(drop.width,drop.height)/36
++        Rectangle {
++            x:5; y:5; width:30; height:30
++            radius:15
++            visible:drop.listening
++            color:"transparent"
++            border.width:1.6
++            border.color:drop.ink
++            opacity:.3+drop.level*.64
++            scale:.89+drop.level*.33
++            Behavior on scale { NumberAnimation {duration:90} }
++        }
++        Shape {
++            anchors.fill:parent
++            ShapePath {
++                strokeWidth:1
++                strokeColor:Qt.alpha(Colours.palette.m3onSurface,.75)
++                fillGradient: LinearGradient {
++                    x1:7;y1:4;x2:27;y2:32
++                    GradientStop { position:0; color:Qt.tint(drop.ink,Qt.alpha(Colours.palette.m3onSurface,.26)) }
++                    GradientStop { position:1; color:drop.ink }
++                }
++                startX:3.5; startY:3.5
++                PathLine { x:23.3;y:8.9 }
++                PathCubic { control1X:34;control1Y:12;control2X:34.6;control2Y:27;x:24.5;y:30.6 }
++                PathCubic { control1X:18;control1Y:33.6;control2X:10.5;control2Y:29.7;x:8.7;y:23.4 }
++                PathLine { x:3.5;y:3.5 }
++            }
++        }
++        Rectangle {
++            visible:drop.stateName==="idle"
++            x:12; y:12; width:10; height:6; radius:3
++            rotation:-42
++            color:Qt.alpha(Colours.palette.m3surface,.3)
++        }
++        MaterialIcon {
++            visible:drop.stateName!=="idle" && !drop.thinking
++            anchors.centerIn:parent
++            anchors.horizontalCenterOffset:2
++            anchors.verticalCenterOffset:2
++            color:Colours.palette.m3surface
++            text:drop.stateName==="ready" ? "check" : drop.stateName==="error" ? "priority_high" : drop.listening ? "mic" : drop.stateName==="wait" ? "pause" : "auto_awesome"
++            fill:1
++        }
++        Item {
++            anchors.centerIn:parent
++            anchors.horizontalCenterOffset:2
++            anchors.verticalCenterOffset:2
++            width:16; height:16
++            visible:drop.thinking
++            Shape {
++                anchors.fill:parent
++                ShapePath {
++                    strokeWidth:2; capStyle:ShapePath.RoundCap
++                    strokeColor:Colours.palette.m3surface
++                    fillColor:"transparent"
++                    PathAngleArc {centerX:8;centerY:8;radiusX:6;radiusY:6;startAngle:-90;sweepAngle:245}
++                }
++            }
++            RotationAnimation on rotation {
++                from:0; to:360
++                running:drop.thinking && drop.visible && drop.animate && Tokens.anim.durations.scale>0
++                loops:Animation.Infinite; duration:1050
++            }
++        }
++    }
++}
 --- a/modules/dive/Dive.qml
 +++ b/modules/dive/Dive.qml
-@@ -2,6 +2,7 @@
- pragma ComponentBehavior: Bound
+@@ -3,4 +3,5 @@
  import QtQuick
  import QtQuick.Layouts
-+import QtQuick.Shapes
++import "parts" as Parts
  import QtQuick.Controls.Basic as Controls
  import Quickshell
- import Quickshell.Io
-@@ -14,9 +15,191 @@
- 
+@@ -15,8 +16,37 @@
  Singleton {
      id: root
 +    // Keep only what can be shown in the current task, never a transcript log.
-+
 +    property var completedSteps: []
 +    property string receipt: ""
 +    property bool expandedSteps: false
@@ -21,7 +201,6 @@
 +    property double reviewDeadline: 0
 +    readonly property bool failed: /^(未执行|已停止|失败|未完成|动作未通过)/.test(receipt)
 +    function clearSteps() {
-+
 +        completedSteps=[]
 +        receipt=""
 +        expandedSteps=false
@@ -39,170 +218,19 @@
 +        onTriggered:root.reviewSeconds=Math.max(0,Math.ceil((root.reviewDeadline-Date.now())/1000))
 +    }
 +
-+    component Drop: Item {
-+        id:drop
-+        property string stateName:"idle"
-+        property real level:0
-+        readonly property bool listening:stateName==="listen"
-+        readonly property bool thinking:stateName==="think"
-+        readonly property color ink: stateName==="error" ? Colours.palette.m3error : stateName==="ready" ? Colours.palette.m3tertiary : Colours.palette.m3primary
-+        implicitWidth:36
-+        implicitHeight:36
-+        Item {
-+            anchors.centerIn:parent
-+            width:36; height:36
-+            scale:Math.min(drop.width,drop.height)/36
-+            Rectangle {
-+                x:5; y:5; width:30; height:30
-+                radius:15
-+                visible:drop.listening
-+                color:"transparent"
-+                border.width:1.6
-+                border.color:drop.ink
-+                opacity:.3+drop.level*.64
-+                scale:.89+drop.level*.33
-+                Behavior on scale { NumberAnimation {duration:90} }
-+            }
-+            Shape {
-+                anchors.fill:parent
-+                ShapePath {
-+                    strokeWidth:1
-+                    strokeColor:Qt.alpha(Colours.palette.m3onSurface,.75)
-+                    fillGradient: LinearGradient {
-+                        x1:7;y1:4;x2:27;y2:32
-+                        GradientStop { position:0; color:Qt.tint(drop.ink,Qt.alpha(Colours.palette.m3onSurface,.26)) }
-+                        GradientStop { position:1; color:drop.ink }
-+                    }
-+                    startX:3.5; startY:3.5
-+                    PathLine { x:23.3;y:8.9 }
-+                    PathCubic { control1X:34;control1Y:12;control2X:34.6;control2Y:27;x:24.5;y:30.6 }
-+                    PathCubic { control1X:18;control1Y:33.6;control2X:10.5;control2Y:29.7;x:8.7;y:23.4 }
-+                    PathLine { x:3.5;y:3.5 }
-+                }
-+            }
-+            Rectangle {
-+                visible:drop.stateName==="idle"
-+                x:12; y:12; width:10; height:6; radius:3
-+                rotation:-42
-+                color:Qt.alpha(Colours.palette.m3surface,.3)
-+            }
-+            MaterialIcon {
-+                visible:drop.stateName!=="idle" && !drop.thinking
-+                anchors.centerIn:parent
-+                anchors.horizontalCenterOffset:2
-+                anchors.verticalCenterOffset:2
-+                color:Colours.palette.m3surface
-+                text:drop.stateName==="ready" ? "check" : drop.stateName==="error" ? "priority_high" : drop.listening ? "mic" : drop.stateName==="wait" ? "pause" : "auto_awesome"
-+                fill:1
-+            }
-+            Item {
-+                anchors.centerIn:parent
-+                anchors.horizontalCenterOffset:2
-+                anchors.verticalCenterOffset:2
-+                width:16; height:16
-+                visible:drop.thinking
-+                Shape {
-+                    anchors.fill:parent
-+                    ShapePath {
-+                        strokeWidth:2; capStyle:ShapePath.RoundCap
-+                        strokeColor:Colours.palette.m3surface
-+                        fillColor:"transparent"
-+                        PathAngleArc {centerX:8;centerY:8;radiusX:6;radiusY:6;startAngle:-90;sweepAngle:245}
-+                    }
-+                }
-+                RotationAnimation on rotation {
-+                    from:0; to:360
-+                    running:drop.thinking && drop.visible && !root.shutter && !root.locked && Tokens.anim.durations.scale>0
-+                    loops:Animation.Infinite; duration:1050
-+                }
-+            }
-+        }
-+    }
-+
-+    component CountRing: Item {
-+        implicitWidth:32
-+        implicitHeight:32
-+        Shape {
-+            anchors.fill:parent
-+            ShapePath {
-+                fillColor:"transparent"
-+                strokeWidth:2
-+                strokeColor:Colours.palette.m3primary
-+                capStyle:ShapePath.RoundCap
-+                PathAngleArc {
-+                    centerX:16; centerY:16;radiusX:14;radiusY:14
-+                    startAngle:-90;sweepAngle:root.reviewSeconds*12
-+                }
-+            }
-+        }
-+        StyledText {anchors.centerIn:parent;text:root.reviewSeconds;font:Tokens.font.label.small}
-+        Accessible.name:"剩余 "+root.reviewSeconds+" 秒，超时取消"
-+    }
-+
-+    component DiveAction: Rectangle {
-+        id:button
-+        property string glyph:""
-+        property string text:""
-+        property bool active:false
-+        property bool subtle:false
-+        property bool tonal:false
-+        readonly property color ink: active ? (tonal ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onPrimary)
-+            : control.containsMouse ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
-+        signal clicked()
-+        implicitHeight:34
-+        implicitWidth:Math.max(34,buttonTitle.implicitWidth+(glyph ? 20 : 0)+(text ? (glyph ? 24 : 20) : 12))
-+        radius:height/2
-+        color:active ? (tonal ? Colours.palette.m3primaryContainer : Colours.palette.m3primary)
-+            : control.containsMouse ? Colours.palette.m3secondaryContainer : subtle ? "transparent" : Colours.palette.m3surfaceContainerHighest
-+        function syncOpacity() { opacity=button.enabled ? 1 : .45 }
-+        onEnabledChanged:syncOpacity()
-+        Component.onCompleted:syncOpacity()
-+        scale:control.pressed ? .95 : 1
-+        Behavior on color {ColorAnimation {duration:140}}
-+        Behavior on scale {NumberAnimation {duration:115}}
-+        activeFocusOnTab:true
-+        border.width:activeFocus ? 1 : 0
-+        border.color:Colours.palette.m3outline
-+        Accessible.role:Accessible.Button
-+        Accessible.name:text || glyph
-+        Accessible.onPressAction:if (button.enabled) button.clicked()
-+        Keys.onReturnPressed:button.clicked()
-+        Keys.onSpacePressed:button.clicked()
-+        RowLayout {
-+            anchors.centerIn:parent
-+            width:Math.min(parent.width-8,implicitWidth)
-+            spacing:4
-+            MaterialIcon {visible:!!button.glyph;text:button.glyph;color:button.ink;fill:button.active ? 1 : 0}
-+            StyledText {
-+                id:buttonTitle
-+                visible:!!button.text
-+                text:button.text
-+                color:button.ink
-+                elide:Text.ElideRight
-+                Layout.minimumWidth:0
-+                font:Tokens.font.label.medium
-+            }
-+        }
-+        MouseArea {
-+            id:control
-+            anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
-+            onClicked:button.clicked()
-+        }
-+    }
-+
      property var proposal: null
      onProposalChanged: {
 -        if (proposal) reviewTimeout.restart()
+-        else reviewTimeout.stop()
 +        if (proposal) {
 +            reviewSeconds=30
 +            reviewDeadline=Date.now()+30000
 +            reviewTimeout.restart()
 +        }
-         else reviewTimeout.stop()
++        else {reviewTimeout.stop();reviewSeconds=0}
      }
      Timer {
-@@ -62,6 +245,9 @@
-         composing=false
+@@ -63,4 +93,7 @@
      }
      function updateTurn(data) {
 +        if (data.step===1) clearSteps()
@@ -210,57 +238,43 @@
 +        if (data.answer) receipt=data.receipt || ""
          if (data.heard) {heard=data.heard;return true}
          if (data.clear) {proposal=null;point=[];shutter=false;heard=""}
-         if (data.shutter !== undefined) shutter=data.shutter
-@@ -188,6 +374,7 @@
-     function toggleKey() {
+@@ -189,4 +222,5 @@
          if (!go || busy) return
          secret=hint=""
 +        picking=false
          needKey=!needKey
          if (needKey) send("keyStatus")
-     }
-@@ -246,6 +433,7 @@
-         picking = false
+@@ -247,4 +281,5 @@
          opened = false
          stop()
 +        clearSteps()
          answer = question = usage = hint = ""
          needKey = false
-         draft = ""
-@@ -261,6 +449,7 @@
-             box = []
+@@ -262,4 +297,5 @@
          }
          if (cmd === "reset") {
 +            clearSteps()
              answer = question = usage = ""
              draft = ""
-             secret = ""
-@@ -278,6 +467,7 @@
-     function submit() {
+@@ -279,4 +315,5 @@
          if (!draft.trim() || busy || (needKey && !secret.trim())) return
          if (!readyView) {hint="请先选择画面范围或重新框选";return}
 +        clearSteps()
          resetTurn()
          note=scopeName+" · 准备中"
-         box = []
-@@ -342,6 +532,7 @@
-         stop()
+@@ -343,4 +380,5 @@
          answer=question=usage=""
          selected=false
 +        clearSteps()
          liveTurns=changes=0
          resetTurn()
-         phase="live"
-@@ -434,6 +625,7 @@
-         picking=false
+@@ -435,4 +473,5 @@
          opened=false
          overEdge=false
 +        clearSteps()
          peak=seconds=0
          readyToFinish=false
-         hotword=wake
-@@ -531,121 +723,166 @@
-         WlrLayershell.layer:WlrLayer.Overlay
+@@ -532,119 +571,166 @@
          WlrLayershell.exclusionMode:ExclusionMode.Ignore
          WlrLayershell.keyboardFocus:root.composing ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 -        readonly property bool above: root.previewing && root.viewRect.y+root.viewRect.h*root.point[3]/1000 > screen.height-132
@@ -268,7 +282,8 @@
 +        readonly property bool problem:root.phase==="notice" || (root.phase==="done" && root.failed)
 +        readonly property bool listeningNow:root.hearing || (root.live && root.selected && root.note.includes("正在听"))
 +        readonly property string stateName:reviewMode ? "wait" : problem ? "error" : listeningNow ? "listen" : root.phase==="done" ? (root.completedSteps.length ? "ready" : "answer") : "think"
-+        readonly property string label:reviewMode ? "等待确认" : problem ? root.note : root.phase==="listening" && !root.hotword && !root.note.includes("已唤醒") ? "正在听写" : root.note
++        readonly property var resultParts:root.phase==="done" && !problem && root.note===root.receipt ? root.note.split(" · ") : []
++        readonly property string label:resultParts.length>1 ? resultParts[0] : reviewMode ? "等待确认" : problem ? root.note : root.phase==="listening" && !root.hotword && !root.note.includes("已唤醒") ? "正在听写" : root.note
 +        readonly property string bubbleText:reviewMode || root.composing || root.previewing ? "" : root.heard
 +        readonly property bool above:root.previewing && root.viewRect.y+root.viewRect.h*root.point[3]/1000 > screen.height-implicitHeight-54
          anchors.bottom:!above
@@ -352,8 +367,9 @@
 -                        color:Colours.palette.m3onSurfaceVariant
 -                        font:Tokens.font.label.large
 +                        spacing:6
-+                        Drop {
++                        Parts.Drop {
 +                            id:agent
++                            animate:voicePill.visible
 +                            stateName:voicePill.stateName
 +                            level:root.hearing ? root.peak : 0
 +                        }
@@ -371,10 +387,10 @@
 +                            }
 +                            StyledText {
 +                                Layout.fillWidth:true
-+                                elide:Text.ElideRight
++                                elide:voicePill.resultParts.length>1 ? Text.ElideMiddle : Text.ElideRight
 +                                font:Tokens.font.label.small
 +                                color:Colours.palette.m3onSurfaceVariant
-+                                text:voicePill.reviewMode ? "超时自动取消" : root.hearing ? (root.hotword ? "本地唤醒" : "豆包云端转写") + "   "+ Math.floor(root.seconds/60)+":"+String(root.seconds%60).padStart(2,"0")
++                                text:voicePill.resultParts.length>1 ? voicePill.resultParts.slice(1).join(" · ") : voicePill.reviewMode ? "超时自动取消" : root.hearing ? (root.hotword ? "本地唤醒" : "豆包云端转写") + "   "+ Math.floor(root.seconds/60)+":"+String(root.seconds%60).padStart(2,"0")
 +                                    : (root.go ? (root.live ? "Go" : "OpenCode Go") : "Codex")+"  ·  "+(root.live ? (root.selected ? "选区共享中" : "等待框选")+" · "+root.liveTurns+"/12" : root.scopeName)+(!root.live && root.phase!=="done" && !voicePill.problem && root.completedSteps.length ? "  ·  已执行 "+root.completedSteps.length+" 步" : "")
 +                            }
 +                        }
@@ -394,18 +410,18 @@
 +                                }
 +                            }
 +                        }
-+                        DiveAction {
++                        Parts.DiveAction {
 +                            visible:root.live && root.selected && !voicePill.reviewMode
 +                            glyph:root.composing ? "keyboard_hide" : "keyboard"
 +                            Accessible.name:"输入或修改当前任务"
 +                            onClicked:{root.composing=!root.composing;if(root.composing) Qt.callLater(()=>steering.forceActiveFocus())}
 +                        }
-+                        DiveAction {
++                        Parts.DiveAction {
 +                            visible:root.live && root.selected && !voicePill.reviewMode
 +                            text:"打断"
 +                            onClicked:root.interruptLive()
 +                        }
-+                        DiveAction {
++                        Parts.DiveAction {
 +                            visible:root.hearing || root.phase==="done"
 +                            text:root.phase==="done" ? "查看" : root.hotword ? "结束" : "结束发送"
 +                            active:!voicePill.problem
@@ -414,8 +430,8 @@
 +                                else root.finishVoice()
 +                            }
 +                        }
-+                        CountRing {visible:voicePill.reviewMode}
-+                        DiveAction {
++                        Parts.CountRing {visible:voicePill.reviewMode;seconds:root.reviewSeconds}
++                        Parts.DiveAction {
 +                            visible:!voicePill.reviewMode || root.live
 +                            glyph:root.live || root.executing || root.phase==="sending" ? "stop" : "close"
 +                            text:root.live ? "结束" : ""
@@ -450,7 +466,7 @@
 +                            Keys.onEscapePressed:root.composing=false
                          }
 -                        StyledText { text:Math.floor(root.seconds/60)+":"+String(root.seconds%60).padStart(2,"0");font:Tokens.font.label.small }
-+                        DiveAction {glyph:"arrow_upward";active:true;enabled:!!steering.text.trim();onClicked:root.steer()}
++                        Parts.DiveAction {glyph:"arrow_upward";active:true;enabled:!!steering.text.trim();onClicked:root.steer()}
                      }
 -                }
 -                UI.Action {
@@ -495,8 +511,8 @@
 +                        }
 +                        RowLayout {
 +                            Layout.alignment:Qt.AlignRight
-+                            DiveAction {text:"取消";onClicked:root.decide(false)}
-+                            DiveAction {text:"确认执行";active:true;onClicked:root.decide(true)}
++                            Parts.DiveAction {text:"取消";onClicked:root.decide(false)}
++                            Parts.DiveAction {text:"确认执行";active:true;onClicked:root.decide(true)}
 +                        }
                      }
                  }
@@ -525,18 +541,14 @@
 -            }
          }
      }
-     Process {
-@@ -695,7 +932,7 @@
-         Item {
+@@ -696,5 +782,5 @@
              id: surface
              implicitWidth: Math.min(540, (QsWindow.window?.width ?? 960) - 80)
 -            implicitHeight: body.implicitHeight + 36
 +            implicitHeight: body.implicitHeight + 32
              HoverHandler {
                  onHoveredChanged: root.overBody = hovered
-                 Component.onDestruction: if (hovered) root.overBody = false
-@@ -703,60 +940,109 @@
-             Keys.onEscapePressed: root.close()
+@@ -704,58 +790,107 @@
              ColumnLayout {
                  id: body
 -                x: 18; y: 18
@@ -551,20 +563,20 @@
 -                        glyph:"push_pin"; active:root.pinned; subtle:true
 +                    Layout.fillWidth:true
 +                    spacing:5
-+                    Drop { Layout.preferredWidth:31;Layout.preferredHeight:31 }
++                    Parts.Drop { Layout.preferredWidth:31;Layout.preferredHeight:31 }
 +                    StyledText {text:"MeowDive";font:Tokens.font.title.medium;Layout.fillWidth:true}
-+                    DiveAction {
++                    Parts.DiveAction {
 +                        text:"新对话";glyph:"add";subtle:true;enabled:!root.busy
 +                        onClicked:root.send("reset")
 +                    }
-+                    DiveAction {
++                    Parts.DiveAction {
 +                        glyph:"push_pin";active:root.pinned;subtle:true;tonal:true
                          Accessible.name:root.pinned ? "取消固定" : "固定面板"
                          onClicked:root.pinned=!root.pinned
                      }
 -                    UI.Action { text:"新对话"; subtle:true; enabled:!root.busy; onClicked:root.send("reset") }
 -                    UI.Action { glyph:"close"; subtle:true; onClicked: root.close() }
-+                    DiveAction {glyph:"close";subtle:true;Accessible.name:"关闭";onClicked:root.close()}
++                    Parts.DiveAction {glyph:"close";subtle:true;Accessible.name:"关闭";onClicked:root.close()}
                  }
                  RowLayout {
 -                    Repeater {
@@ -595,7 +607,7 @@
 +                            spacing:2
 +                            Repeater {
 +                                model:["Codex","OpenCode Go"]
-+                                DiveAction {
++                                Parts.DiveAction {
 +                                    required property int index
 +                                    required property string modelData
 +                                    height:30
@@ -664,7 +676,7 @@
 -                    visible: root.go
 -                    UI.Action {
 -                        glyph:"key"; text:"密钥"; active:root.needKey
-+                    DiveAction {
++                    Parts.DiveAction {
 +                        visible:root.go;glyph:"key";active:root.needKey;tonal:true
 +                        Accessible.name:"编辑 OpenCode Go 密钥"
                          enabled:!root.busy
@@ -684,18 +696,14 @@
 +                        text:"ChatGPT 订阅"
                      }
                  }
-                 ColumnLayout {
-@@ -818,7 +1104,7 @@
-                                     onClicked:root.choose(row.modelData)
+@@ -819,5 +954,5 @@
                                  }
                              }
 -                            UI.Action {
-+                            DiveAction {
++                            Parts.DiveAction {
                                  glyph:"star"
                                  active:root.favorites.includes(row.modelData)
-                                 subtle:true
-@@ -829,82 +1115,121 @@
-                     }
+@@ -830,80 +965,119 @@
                  }
                  StyledRect {
 -                    visible: !root.picking
@@ -803,7 +811,7 @@
 +                                font:Tokens.font.label.medium
 +                                text:root.receipt && root.receipt!==root.answer ? root.receipt : "已执行 "+root.completedSteps.length+" 步"
 +                            }
-+                            DiveAction {
++                            Parts.DiveAction {
 +                                visible:root.completedSteps.length>0
 +                                glyph:root.expandedSteps ? "expand_less" : "expand_more"
 +                                text:"步骤";subtle:true
@@ -848,8 +856,8 @@
 +                                font:Tokens.font.label.small
 +                                color:Colours.palette.m3onSurfaceVariant
 +                            }
-+                            DiveAction {visible:root.canMark;enabled:!root.busy;text:"标注";glyph:"crop_free";subtle:true;onClicked:{root.marking=true;expire.restart()}}
-+                            DiveAction {text:root.action==="speak" ? "停止" : "朗读";visible:!root.proposal;glyph:root.action==="speak" ? "stop" : "volume_up";subtle:true;enabled:!root.busy || root.action==="speak";onClicked:{if(root.action==="speak") root.stop();else root.send("speak",{text:root.answer})}}
++                            Parts.DiveAction {visible:root.canMark;enabled:!root.busy;text:"标注";glyph:"crop_free";subtle:true;onClicked:{root.marking=true;expire.restart()}}
++                            Parts.DiveAction {text:root.action==="speak" ? "停止" : "朗读";visible:!root.proposal;glyph:root.action==="speak" ? "stop" : "volume_up";subtle:true;enabled:!root.busy || root.action==="speak";onClicked:{if(root.action==="speak") root.stop();else root.send("speak",{text:root.answer})}}
                          }
                      }
                  }
@@ -865,30 +873,28 @@
                      StyledText { Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText;text:root.proposal?.text ?? "" }
 -                    UI.Action {text:"取消";onClicked:root.decide(false)}
 -                    UI.Action {text:"确认执行";active:true;onClicked:root.decide(true)}
-+                    DiveAction {text:"取消";onClicked:root.decide(false)}
-+                    DiveAction {text:"确认执行";active:true;onClicked:root.decide(true)}
++                    Parts.DiveAction {text:"取消";onClicked:root.decide(false)}
++                    Parts.DiveAction {text:"确认执行";active:true;onClicked:root.decide(true)}
                  }
                  RowLayout {
 -                    visible:root.go && root.needKey
 +                    visible:root.go && root.needKey && !root.picking
                      Layout.fillWidth:true
                      UI.Field {
-                         id:token
-@@ -918,46 +1243,117 @@
-                         enabled:!root.busy
+@@ -919,10 +1093,10 @@
                          onAccepted:root.updateKey(false)
                      }
 -                    UI.Action {
-+                    DiveAction {
++                    Parts.DiveAction {
                          text:"保存"; active:true
                          enabled:!root.busy && !!root.secret.trim()
                          onClicked:root.updateKey(false)
                      }
 -                    UI.Action {
-+                    DiveAction {
++                    Parts.DiveAction {
                          text:"恢复原凭据"; visible:root.customKey
                          enabled:!root.busy
-                         onClicked:root.updateKey(true)
+@@ -930,33 +1104,104 @@
                      }
                  }
 -                UI.Field {
@@ -931,7 +937,7 @@
 +                                onAccepted:root.submit()
 +                                Keys.onEscapePressed:root.close()
 +                            }
-+                            DiveAction {
++                            Parts.DiveAction {
 +                                text:root.busy ? "停止" : root.needKey ? "仅本次发送" : ""
 +                                glyph:root.busy ? "stop" : "arrow_upward"
 +                                Accessible.name:root.busy ? "停止" : root.needKey ? "仅本次发送" : "发送"
@@ -944,7 +950,7 @@
 +                            Layout.fillWidth:true;spacing:2
 +                            Repeater {
 +                                model:[["screen","desktop_windows","当前屏"],["region","screenshot_region","框选"],["off","chat_bubble_outline","仅文字"]]
-+                                DiveAction {
++                                Parts.DiveAction {
 +                                    required property var modelData
 +                                    active:root.visionMode===modelData[0]
 +                                    text:active && modelData[0]==="region" && root.selectedArea ? "重选" : modelData[2]
@@ -980,9 +986,9 @@
 +                    visible:!root.picking && !root.needKey
 +                    Layout.fillWidth:true
 +                    spacing:4
-+                    DiveAction {text:"说话";glyph:"mic";active:true;enabled:root.readyView && !root.busy;onClicked:root.beginVoice(false)}
-+                    DiveAction {text:"实时会话";glyph:"screen_share";subtle:true;enabled:root.loaded && !root.busy;onClicked:root.startLive()}
-+                    DiveAction {text:"唤醒";glyph:"hearing";subtle:true;enabled:root.readyView && !root.busy;onClicked:root.beginVoice(true)}
++                    Parts.DiveAction {text:"说话";glyph:"mic";active:true;enabled:root.readyView && !root.busy;onClicked:root.beginVoice(false)}
++                    Parts.DiveAction {text:"实时会话";glyph:"screen_share";subtle:true;enabled:root.loaded && !root.busy;onClicked:root.startLive()}
++                    Parts.DiveAction {text:"唤醒";glyph:"hearing";subtle:true;enabled:root.readyView && !root.busy;onClicked:root.beginVoice(true)}
 +                    Item {Layout.fillWidth:true}
 +                    StyledText {
 +                        color:Colours.palette.m3onSurfaceVariant
@@ -1014,4 +1020,3 @@
 +                        : (root.hint===root.receipt || root.hint===root.trail || root.hint.startsWith("本次语音 · ")) && !!root.answer && !root.needKey ? "" : root.hint
                  }
              }
-         }
