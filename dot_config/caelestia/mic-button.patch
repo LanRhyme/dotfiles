@@ -1,0 +1,28 @@
+--- a/modules/bar/components/StatusIcons.qml
++++ b/modules/bar/components/StatusIcons.qml
+@@ -66,14 +66,21 @@
+             Layout.bottomMargin: root.spacing
+             implicitHeight: Math.max(micIcon.implicitHeight, 22)
+             cursorShape: Qt.PointingHandCursor
+-            Accessible.name: "MicYou"
+-            onClicked: root.micRequested()
++            acceptedButtons: Qt.LeftButton | Qt.RightButton
++            Accessible.name: Audio.sourceMuted ? "麦克风已静音，点击恢复" : "麦克风，点击静音"
++            Accessible.description: "右键打开 MicYou 设置"
++            onClicked: event => {
++                if (event.button === Qt.RightButton)
++                    root.micRequested()
++                else if (event.button === Qt.LeftButton)
++                    Audio.setStreamMuted(Audio.source, !Audio.sourceMuted)
++            }
+
+             MaterialIcon {
+                 id: micIcon
+                 anchors.centerIn: parent
+-                text: "mic"
+-                color: root.colour
++                text: Audio.sourceMuted ? "mic_off" : "mic"
++                color: Audio.sourceMuted ? Colours.palette.m3error : root.colour
+                 fontStyle: Tokens.font.icon.medium
+             }
+         }
