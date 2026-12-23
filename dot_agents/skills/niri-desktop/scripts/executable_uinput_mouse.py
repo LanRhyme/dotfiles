@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""uinput_mouse.py — 走 /dev/uinput 的鼠标注入（对 Wayland 原生与 XWayland 都有效）
+"""uinput_mouse.py — 走 /dev/uinput 的相对鼠标注入（备用通道）
 
-为什么要有它
-  wtype 只覆盖键盘，XTEST 只够得到 X11 客户端；Wayland 原生窗口（Zen/QQ/ghostty）
-  的鼠标事件只能从内核输入层灌进来，也就是造一台"假鼠标"
+为什么还要它
+  首选是 `desk.py mouse-move/click` 的 zwlr_virtual_pointer_manager_v1 v2 绝对坐标
+  这里只留作 compositor 不广告虚拟指针协议时的备用；无焦点守卫，别在真实窗口盲用
 
 用法
   uinput_mouse.py move DX DY            相对移动（像素，可负数）
@@ -12,9 +12,11 @@
   uinput_mouse.py test                  建一台设备再销毁，只验证权限
 
 注意
-  1. 相对移动是"喂位移"，不是绝对坐标；要点准某个控件得先 `desk.py cursor` 看当前位置再算差
-  2. /dev/uinput 需要可写（本机为 0666，任何用户进程都能造设备，属安全口子）
-  3. 设备枚举到 compositor 需要 ~150ms，脚本已内置等待
+  1. 相对位移会经过 libinput 加速且有边界限制，无法保证落点精度
+  2. `desk.py cursor --source x11` 在 Wayland 原生命中时是陈旧读数，不能用来算差
+     落点请用 `desk.py shot --cursor` 配合画面确认
+  3. /dev/uinput 需要可写（本机为 0666，任何用户进程都能造设备，属安全口子）
+  4. 设备枚举到 compositor 需要 ~150ms，脚本已内置等待
 """
 import fcntl
 import os
@@ -62,11 +64,16 @@ class VirtualMouse:
         self._emit(EV_SYN, SYN_REPORT, 0)
 
     def move(self, dx, dy):
+        # 累计差分，避免每步 int() 截断把位移越走越少
         steps = max(1, min(40, int(max(abs(dx), abs(dy)) / 25)))
-        for _ in range(steps):
-            self._emit(EV_REL, REL_X, int(dx / steps))
-            self._emit(EV_REL, REL_Y, int(dy / steps))
+        px = py = 0
+        for i in range(1, steps + 1):
+            x = int(round(dx * i / steps))
+            y = int(round(dy * i / steps))
+            self._emit(EV_REL, REL_X, x - px)
+            self._emit(EV_REL, REL_Y, y - py)
             self._sync()
+            px, py = x, y
             time.sleep(0.012)
 
     def click(self, button=BTN_LEFT):
