@@ -1,0 +1,13 @@
+[Unit]
+Description=Private XWayland bridge for ChatGPT Layer Shell overlays
+PartOf=graphical-session.target
+ConditionFileIsExecutable=%h/.local/opt/chatgpt-layer/xwayland-satellite
+
+[Service]
+Type=notify
+ExecStart=%h/.local/bin/chatgpt-layer-server
+RuntimeDirectory=chatgpt-layer
+RuntimeDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=8
+NoNewPrivileges=yes

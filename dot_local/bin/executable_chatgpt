@@ -1,4 +1,14 @@
 #!/bin/sh
+# Only cold launches select the private display. Do not disturb a live instance.
+bridge="${XDG_RUNTIME_DIR:-/nonexistent}/chatgpt-layer"
+if [ -n "${NIRI_SOCKET:-}" ] && [ "${CHATGPT_LAYER:-1}" = 1 ] &&
+   [ -x "$HOME/.local/opt/chatgpt-layer/xwayland-satellite" ] &&
+   { ! /usr/bin/pgrep -u "$(id -u)" -x ChatGPT >/dev/null || /usr/bin/systemctl --user is-active --quiet chatgpt-layer.service; } &&
+   /usr/bin/systemctl --user start chatgpt-layer.service &&
+   [ -s "$bridge/authority" ] && read -r display < "$bridge/display" &&
+   [ -S "/tmp/.X11-unix/X${display#:}" ]; then
+    export DISPLAY="$display" XAUTHORITY="$bridge/authority"
+fi
 # Start the per-user Prism daemon only when using this launcher.
 if [ -r "$HOME/.local/opt/codex-prism-plus/bin/codex-prism.mjs" ] &&
    [ -f "$HOME/.codex-prism/config.json" ] &&

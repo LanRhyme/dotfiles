@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+umask 077
+base="${XDG_RUNTIME_DIR:?}/chatgpt-layer"
+mkdir -p "$base"
+n=80
+while [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ]; do
+    n=$((n+1))
+    [ "$n" -lt 128 ] || exit 1
+done
+export XAUTHORITY="$base/authority"
+: > "$XAUTHORITY"
+printf 'add :%s . %s\n' "$n" "$(mcookie)" | /usr/bin/xauth -q
+printf ':%s\n' "$n" > "$base/display"
+exec "$HOME/.local/opt/chatgpt-layer/xwayland-satellite" ":$n" -auth "$XAUTHORITY" -nolisten tcp

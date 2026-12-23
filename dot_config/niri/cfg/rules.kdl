@@ -50,3 +50,14 @@
         match app-id="^caelestia-shelf$"
         default-floating-position x=34 y=38 relative-to="top-left"
     }
+
+    // ChatGPT compatibility for floating windows on the shared XWayland display
+    window-rule {
+        match app-id="^Chatgpt$" title="^ChatGPT$" is-floating=true
+        focus-ring { off; }
+        border { off; }
+        shadow { off; }
+        geometry-corner-radius 0
+        clip-to-geometry false
+        draw-border-with-background false
+    }

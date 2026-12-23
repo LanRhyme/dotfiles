@@ -1,0 +1,490 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 36b3968..ed0adb0 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1285,6 +1285,7 @@ dependencies = [
+  "vergen-gitcl",
+  "wayland-client",
+  "wayland-protocols",
++ "wayland-protocols-wlr",
+  "wayland-server",
+  "wl_drm",
+  "xcb",
+diff --git a/Cargo.toml b/Cargo.toml
+index 3ce3053..1279a95 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -34,9 +34,10 @@ crate-type = ["lib"]
+ bitflags = "2.5.0"
+ rustix = { workspace = true, features = ["event"] }
+ wayland-client.workspace = true
++wayland-protocols-wlr = { version = "0.3.9", features = ["client"] }
+ wayland-protocols = { workspace = true, features = ["client", "server", "staging", "unstable"] }
+ wayland-server.workspace = true
+-xcb = { version = "1.7.0", features = ["composite", "randr", "res"] }
++xcb = { version = "1.7.0", features = ["composite", "randr", "res", "shape"] }
+ wl_drm = { path = "wl_drm" }
+ log = "0.4.21"
+ pretty_env_logger = "0.5.0"
+diff --git a/src/lib.rs b/src/lib.rs
+index d3bf003..7b3e736 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -17,6 +17,9 @@ use xcb::x;
+ pub trait XConnection: Sized + 'static {
+     type X11Selection: X11Selection;
+ 
++    fn overlay_region(&mut self, _w: x::Window, _initial: bool) -> Option<Vec<x::Rectangle>> {
++        None
++    }
+     fn set_window_dims(&mut self, window: x::Window, dims: PendingSurfaceState) -> bool;
+     fn set_fullscreen(&mut self, window: x::Window, fullscreen: bool);
+     fn focus_window(&mut self, window: x::Window, output_name: Option<String>);
+diff --git a/src/server/clientside.rs b/src/server/clientside.rs
+index 664c909..95b5aa9 100644
+--- a/src/server/clientside.rs
++++ b/src/server/clientside.rs
+@@ -287,6 +287,9 @@ macro_rules! push_events {
+ 
+ push_events!(WlSurface);
+ push_events!(WlBuffer);
++use super::{ZwlrLayerShellV1, ZwlrLayerSurfaceV1};
++delegate_noop!(MyWorld: ZwlrLayerShellV1);
++push_events!(ZwlrLayerSurfaceV1);
+ push_events!(XdgSurface);
+ push_events!(XdgToplevel);
+ push_events!(XdgPopup);
+diff --git a/src/server/dispatch.rs b/src/server/dispatch.rs
+index 3815022..f106c6b 100644
+--- a/src/server/dispatch.rs
++++ b/src/server/dispatch.rs
+@@ -93,7 +93,8 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+         let data = state.world.entity(*entity).unwrap();
+         let mut role = data.get::<&mut SurfaceRole>();
+         let xdg = role.as_ref().and_then(|role| role.xdg());
+-        let configured = xdg.is_none_or(|xdg| xdg.configured);
++        let configured = xdg.is_none_or(|xdg| xdg.configured)
++            && !matches!(role.as_deref(), Some(SurfaceRole::Overlay(_, false)));
+         let client = data.get::<&client::wl_surface::WlSurface>().unwrap();
+ 
+         let mut cmd = CommandBuffer::new();
+@@ -171,7 +172,9 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+             }
+             Request::<WlSurface>::SetInputRegion { region } => {
+                 let region = region.as_ref().map(|r| r.data().unwrap());
+-                client.set_input_region(region);
++                if !matches!(role.as_deref(), Some(SurfaceRole::Overlay(..))) {
++                    client.set_input_region(region);
++                }
+             }
+             other => warn!("unhandled surface request: {other:?}"),
+         }
+diff --git a/src/server/event.rs b/src/server/event.rs
+index acf51d9..820c348 100644
+--- a/src/server/event.rs
++++ b/src/server/event.rs
+@@ -61,6 +61,7 @@ pub(super) struct SurfaceBundle {
+ 
+ #[derive(Debug)]
+ pub(crate) enum SurfaceEvents {
++    Layer(wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Event),
+     WlSurface(client::wl_surface::Event),
+     XdgSurface(xdg_surface::Event),
+     Toplevel(xdg_toplevel::Event),
+@@ -78,6 +79,10 @@ macro_rules! impl_from {
+     };
+ }
+ impl_from!(client::wl_surface::Event, WlSurface);
++impl_from!(
++    wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Event,
++    Layer
++);
+ impl_from!(xdg_surface::Event, XdgSurface);
+ impl_from!(xdg_toplevel::Event, Toplevel);
+ impl_from!(xdg_popup::Event, Popup);
+@@ -87,6 +92,21 @@ impl_from!(zxdg_toplevel_decoration_v1::Event, DecorationEvent);
+ impl Event for SurfaceEvents {
+     fn handle<C: XConnection>(self, target: Entity, state: &mut ServerState<C>) {
+         match self {
++            SurfaceEvents::Layer(event) => {
++                use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Event;
++                let Ok(mut role) = state.world.get::<&mut SurfaceRole>(target) else {
++                    return;
++                };
++                let SurfaceRole::Overlay(layer, ready) = &mut *role else {
++                    return;
++                };
++                if let Event::Configure { serial, .. } = event {
++                    layer.ack_configure(serial);
++                    *ready = true;
++                    drop(role);
++                    Self::finish_overlay(target, state);
++                }
++            }
+             SurfaceEvents::WlSurface(event) => Self::surface_event(event, target, state),
+             SurfaceEvents::XdgSurface(event) => Self::xdg_event(event, target, state),
+             SurfaceEvents::Toplevel(event) => Self::toplevel_event(event, target, state),
+@@ -345,6 +365,9 @@ impl SurfaceEvents {
+             update_surface_viewport(&state.world, state.world.query_one(target).unwrap());
+         }
+ 
++        Self::finish_overlay(target, state);
++    }
++    fn finish_overlay<S: X11Selection>(target: Entity, state: &mut InnerServerState<S>) {
+         let (surface, attach, callback) = state
+             .world
+             .query_one_mut::<(
+diff --git a/src/server/mod.rs b/src/server/mod.rs
+index a436331..a181a22 100644
+--- a/src/server/mod.rs
++++ b/src/server/mod.rs
+@@ -1,3 +1,7 @@
++use wayland_protocols_wlr::layer_shell::v1::client::{
++    zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
++    zwlr_layer_surface_v1::{Anchor as LayerAnchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
++};
+ mod clientside;
+ mod decoration;
+ mod dispatch;
+@@ -128,6 +132,7 @@ struct WindowOutputOffset {
+ 
+ #[derive(Debug)]
+ struct WindowData {
++    overlay_input: Option<Vec<x::Rectangle>>,
+     mapped: bool,
+     attrs: WindowAttributes,
+     output_offset: WindowOutputOffset,
+@@ -137,6 +142,7 @@ struct WindowData {
+ impl WindowData {
+     fn new(override_redirect: bool, dims: WindowDims, activation_token: Option<String>) -> Self {
+         Self {
++            overlay_input: None,
+             mapped: false,
+             attrs: WindowAttributes {
+                 role: WindowRole::new_basic(override_redirect),
+@@ -190,6 +196,7 @@ struct SurfaceSerial([u32; 2]);
+ 
+ #[derive(Debug)]
+ enum SurfaceRole {
++    Overlay(ZwlrLayerSurfaceV1, bool),
+     Toplevel(Option<ToplevelData>),
+     Popup(Option<PopupData>),
+ }
+@@ -197,6 +204,7 @@ enum SurfaceRole {
+ impl SurfaceRole {
+     fn xdg(&self) -> Option<&XdgSurfaceData> {
+         match self {
++            SurfaceRole::Overlay(..) => None,
+             SurfaceRole::Toplevel(t) => t.as_ref().map(|t| &t.xdg),
+             SurfaceRole::Popup(p) => p.as_ref().map(|p| &p.xdg),
+         }
+@@ -204,6 +212,7 @@ impl SurfaceRole {
+ 
+     fn xdg_mut(&mut self) -> Option<&mut XdgSurfaceData> {
+         match self {
++            SurfaceRole::Overlay(..) => None,
+             SurfaceRole::Toplevel(t) => t.as_mut().map(|t| &mut t.xdg),
+             SurfaceRole::Popup(p) => p.as_mut().map(|p| &mut p.xdg),
+         }
+@@ -211,6 +220,11 @@ impl SurfaceRole {
+ 
+     fn destroy(&mut self) {
+         match self {
++            SurfaceRole::Overlay(layer, _) => {
++                if layer.is_alive() {
++                    layer.destroy();
++                }
++            }
+             SurfaceRole::Toplevel(Some(t)) => {
+                 if let Some(decoration) = t.decoration.wl.take() {
+                     decoration.destroy();
+@@ -476,6 +490,7 @@ pub struct InnerServerState<S: X11Selection> {
+     last_focused_toplevel: Option<x::Window>,
+     last_hovered: Option<x::Window>,
+ 
++    layer_shell: Option<ZwlrLayerShellV1>,
+     xdg_wm_base: XdgWmBase,
+     compositor: client::wl_compositor::WlCompositor,
+     subcompositor: WlSubcompositor,
+@@ -508,6 +523,9 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+         let (global_list, queue) = registry_queue_init::<MyWorld>(&connection).unwrap();
+         let qh = queue.handle();
+ 
++        let layer_shell = global_list
++            .bind::<ZwlrLayerShellV1, _, _>(&qh, 3..=4, ())
++            .ok();
+         let xdg_wm_base = global_list
+             .bind::<XdgWmBase, _, _>(&qh, 2..=6, ())
+             .expect("Could not bind xdg_wm_base");
+@@ -566,6 +584,7 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+         let client = dh.insert_client(client, std::sync::Arc::new(())).unwrap();
+ 
+         let inner = InnerServerState {
++            layer_shell,
+             windows: HashMap::new(),
+             pids: HashSet::new(),
+             client,
+@@ -623,6 +642,46 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+ }
+ 
+ impl<C: XConnection> ServerState<C> {
++    pub fn update_overlay(&mut self, w: x::Window, initial: bool) {
++        let Some(&entity) = self.windows.get(&w) else {
++            return;
++        };
++        if initial {
++            let Ok(win) = self.world.get::<&WindowData>(entity) else {
++                return;
++            };
++            if win.attrs.class.as_deref() != Some("Chatgpt") {
++                return;
++            }
++        } else if !self.is_overlay(w)
++            && !self
++                .world
++                .get::<&WindowData>(entity)
++                .is_ok_and(|v| v.overlay_input.is_some())
++        {
++            return;
++        }
++        let Some(rects) = self.connection.overlay_region(w, initial) else {
++            return;
++        };
++        if let Ok(mut win) = self.world.get::<&mut WindowData>(entity) {
++            win.overlay_input = Some(rects.clone());
++        }
++        if !self.is_overlay(w) {
++            return;
++        }
++        let Ok(surface) = self.world.get::<&client::wl_surface::WlSurface>(entity) else {
++            return;
++        };
++        self.apply_input(&surface, &rects, entity);
++        if matches!(
++            self.world.get::<&SurfaceRole>(entity).as_deref(),
++            Ok(SurfaceRole::Overlay(_, true))
++        ) {
++            surface.commit();
++        }
++        log::debug!("ChatGPT layer input rectangles: {}", rects.len());
++    }
+     pub fn run(&mut self) {
+         if let Some(r) = self.queue.prepare_read() {
+             let fd = r.connection_fd();
+@@ -1076,7 +1135,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             return true;
+         };
+ 
+-        !win.mapped || win.attrs.role.is_popup()
++        !win.mapped || win.attrs.role.is_popup() || self.is_overlay(window)
+     }
+ 
+     pub fn reconfigure_window(&mut self, event: x::ConfigureNotifyEvent) {
+@@ -1097,6 +1156,36 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             width: event.width(),
+             height: event.height(),
+         };
++        if let Some(SurfaceRole::Overlay(layer, ready)) = data.get::<&SurfaceRole>().as_deref() {
++            // Follow Chromium's absolute canvas bounds, including resizes during drag.
++            // Xwayland keeps the pointer in the same output coordinate space.
++            let old = win.attrs.dims;
++            win.attrs.dims = dims;
++            let scale = data.get::<&SurfaceScaleFactor>().map_or(1., |f| f.0);
++            if old.width != dims.width || old.height != dims.height {
++                let width = (dims.width as f64 / scale).ceil() as i32;
++                let height = (dims.height as f64 / scale).ceil() as i32;
++                layer.set_size(width as u32, height as u32);
++                if let Some(viewport) =
++                    data.get::<&wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>(
++                    )
++                {
++                    viewport.set_destination(width, height);
++                }
++            }
++            layer.set_margin(
++                (dims.y as f64 / scale).round() as i32,
++                0,
++                0,
++                (dims.x as f64 / scale).round() as i32,
++            );
++            if *ready {
++                data.get::<&client::wl_surface::WlSurface>()
++                    .unwrap()
++                    .commit();
++            }
++            return;
++        }
+         if dims == win.attrs.dims {
+             return;
+         } else if win.attrs.role.is_popup() {
+@@ -1398,7 +1487,89 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+ 
+     /// Creates the appropriate xdg role (toplevel or popup) for the given window.
+     /// Returns `true` if the created window is a toplevel.
++    fn is_overlay(&self, w: x::Window) -> bool {
++        self.windows.get(&w).is_some_and(|e| {
++            matches!(
++                self.world.get::<&SurfaceRole>(*e).as_deref(),
++                Ok(SurfaceRole::Overlay(..))
++            )
++        })
++    }
++    fn apply_input(
++        &self,
++        surface: &client::wl_surface::WlSurface,
++        rects: &[x::Rectangle],
++        entity: Entity,
++    ) {
++        let scale = self
++            .world
++            .get::<&SurfaceScaleFactor>(entity)
++            .map_or(1., |f| f.0);
++        let region = self.compositor.create_region(&self.qh, ());
++        for r in rects {
++            if r.width > 0 && r.height > 0 {
++                region.add(
++                    (r.x as f64 / scale).floor() as i32,
++                    (r.y as f64 / scale).floor() as i32,
++                    (r.width as f64 / scale).ceil() as i32,
++                    (r.height as f64 / scale).ceil() as i32,
++                );
++            }
++        }
++        surface.set_input_region(Some(&region));
++        region.destroy();
++    }
+     fn create_role_window(&mut self, window: x::Window, entity: Entity) -> bool {
++        let candidate = {
++            let win = self.world.get::<&WindowData>(entity).unwrap();
++            let a = &win.attrs;
++            a.class.as_deref() == Some("Chatgpt")
++                && !a.override_redirect
++                && a.size_hints
++                    .is_some_and(|h| h.min_size.is_some() && h.max_size == h.min_size)
++        };
++        if candidate && self.layer_shell.is_some() {
++            let regions = self
++                .world
++                .get::<&WindowData>(entity)
++                .unwrap()
++                .overlay_input
++                .clone();
++            if let Some(rects) = regions {
++                let dims = self.world.get::<&WindowData>(entity).unwrap().attrs.dims;
++                let surface = self
++                    .world
++                    .get::<&client::wl_surface::WlSurface>(entity)
++                    .unwrap()
++                    .deref()
++                    .clone();
++                surface.attach(None, 0, 0);
++                surface.commit();
++                let layer = self.layer_shell.as_ref().unwrap().get_layer_surface(
++                    &surface,
++                    None,
++                    Layer::Overlay,
++                    "chatgpt-companion".into(),
++                    &self.qh,
++                    entity,
++                );
++                layer.set_anchor(LayerAnchor::Top | LayerAnchor::Left);
++                layer.set_exclusive_zone(-1);
++                layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
++                layer.set_size(dims.width.into(), dims.height.into());
++                layer.set_margin(dims.y.into(), 0, 0, dims.x.into());
++                self.apply_input(&surface, &rects, entity);
++                self.world
++                    .insert_one(entity, SurfaceRole::Overlay(layer, false))
++                    .unwrap();
++                surface.commit();
++                log::info!(
++                    "ChatGPT layer mapped {window:?} {dims:?}, {} input rectangles",
++                    rects.len()
++                );
++                return false;
++            }
++        }
+         let xdg_surface;
+         let mut popup_for = None;
+         let mut fullscreen = false;
+@@ -1639,12 +1810,15 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+         positioner
+             .set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY);
+         let popup = xdg.get_popup(
+-            Some(&parent_role.xdg().unwrap().surface),
++            parent_role.xdg().map(|r| &r.surface),
+             &positioner,
+             &self.qh,
+             entity,
+         );
+ 
++        if let SurfaceRole::Overlay(layer, _) = parent_role {
++            layer.get_popup(&popup);
++        }
+         PopupData {
+             popup,
+             positioner,
+diff --git a/src/xstate/mod.rs b/src/xstate/mod.rs
+index 6f08eb9..10998dc 100644
+--- a/src/xstate/mod.rs
++++ b/src/xstate/mod.rs
+@@ -124,6 +124,7 @@ impl XState {
+                     xcb::Extension::RandR,
+                     xcb::Extension::XFixes,
+                     xcb::Extension::Res,
++                    xcb::Extension::Shape,
+                 ],
+                 &[],
+             )
+@@ -415,6 +416,7 @@ impl XState {
+                         self.handle_window_properties(server_state, e.window())
+                     );
+                     server_state.map_window(e.window());
++                    server_state.update_overlay(e.window(), true);
+                     unwrap_or_skip_bad_window_cont!(self.connection.send_and_check_request(
+                         &x::ChangeProperty {
+                             mode: x::PropMode::Replace,
+@@ -425,6 +427,9 @@ impl XState {
+                         }
+                     ));
+                 }
++                xcb::Event::Shape(xcb::shape::Event::Notify(e)) => {
++                    server_state.update_overlay(e.affected_window(), false);
++                }
+                 xcb::Event::X(x::Event::ConfigureNotify(e)) => {
+                     server_state.reconfigure_window(e);
+                 }
+@@ -1335,6 +1340,33 @@ impl RealConnection {
+ }
+ 
+ impl XConnection for RealConnection {
++    fn overlay_region(&mut self, window: x::Window, initial: bool) -> Option<Vec<x::Rectangle>> {
++        use xcb::shape;
++        let c = &self.connection;
++        if initial {
++            let geo = c
++                .wait_for_reply(c.send_request(&x::GetGeometry {
++                    drawable: x::Drawable::Window(window),
++                }))
++                .ok()?;
++            if geo.depth() != 32 {
++                return None;
++            }
++            c.send_and_check_request(&shape::SelectInput {
++                destination_window: window,
++                enable: true,
++            })
++            .ok()?;
++        }
++        let reply = c
++            .wait_for_reply(c.send_request(&shape::GetRectangles {
++                window,
++                source_kind: shape::Sk::Input,
++            }))
++            .ok()?;
++        Some(reply.rectangles().to_vec())
++    }
++
+     type X11Selection = Selection;
+     fn set_window_dims(
+         &mut self,
