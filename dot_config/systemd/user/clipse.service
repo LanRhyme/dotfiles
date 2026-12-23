@@ -1,0 +1,17 @@
+[Unit]
+Description=Clipse X11 and Wayland clipboard bridge
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+ConditionFileIsExecutable=%h/.local/bin/clipse
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/clipse
+Restart=on-failure
+RestartSec=3
+UMask=0077
+Environment=CLIPSE_READ_TIMEOUT_MS=2000
+Environment=CLIPSE_WRITE_TIMEOUT_MS=2000
+
+[Install]
+WantedBy=graphical-session.target
