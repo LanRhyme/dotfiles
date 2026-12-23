@@ -104,7 +104,7 @@ def chat_request(parts, native):
     body={}
     if native:
         guide=GUIDE.split('只返回一个 JSON')[0]+"""
-操作请直接调用一个函数。不要把函数写成普通文字。仅当回答问题、需要澄清或所有动作都已核实，才用简短中文回复。后续请求的 results 是主机实际执行反馈。"""
+每轮只调用一个函数，等待实际结果再规划下一步。不要并行调用或预先生成连续点击。不要把函数写成普通文字。仅当回答问题、需要澄清或所有动作都已核实，才用简短中文回复。后续请求的 results 是主机实际执行反馈。"""
         string={'type':'string'}
         integer={'type':'integer'}
         flag={'type':'boolean'}
@@ -132,20 +132,50 @@ def chat_request(parts, native):
     return body
 
 
+def valid_box(box):
+    return (isinstance(box,list) and len(box)==4 and all(type(i) is int for i in box)
+            and 0<=box[0]<box[2]<=1000 and 0<=box[1]<box[3]<=1000)
+
+
 def chat_result(choice, native):
-    if choice.get('finish_reason') in ('length','content_filter'):
-        raise desk.Refuse('模型输出被截断，未执行新动作')
+    if not isinstance(choice,dict) or not isinstance(choice.get('message'),dict):
+        raise desk.Refuse('模型回复格式异常')
+    reason=choice.get('finish_reason')
+    if reason=='length':
+        raise desk.Refuse('模型输出被截断')
+    if reason=='content_filter':
+        raise desk.Refuse('模型服务拦截了本轮回复')
     message=choice['message']
-    calls=message.get('tool_calls') or []
+    calls=message.get('tool_calls')
+    if calls is not None and not isinstance(calls,list):
+        raise desk.Refuse('工具调用列表格式异常')
     if not calls:
+        if reason in ('tool_calls','function_call') or message.get('function_call'):
+            raise desk.Refuse('没有收到完整的工具调用')
         return message.get('content') or ''
-    if not native or len(calls)!=1 or calls[0].get('type')!='function':
-        raise desk.Refuse('模型返回了多个或未知动作，已停止')
-    fn=calls[0]['function']
-    args=json.loads(fn['arguments'])
-    if not isinstance(args,dict) or set(args)-{'value','box'}:
-        raise desk.Refuse('工具参数异常，未执行')
-    return dict(action=dict(tool=fn['name'],value=args.get('value')),box=args.get('box',[]))
+    if not native:
+        raise desk.Refuse('本轮未开放工具调用')
+
+    # Every call in the batch refers to the same observation. Keep index zero
+    # only, even if it fails validation. Never queue or scan ahead for a match.
+    first=calls[0]
+    if not isinstance(first,dict) or first.get('type')!='function':
+        raise desk.Refuse('首个动作不是受支持的函数调用')
+    fn=first.get('function')
+    if not isinstance(fn,dict) or not isinstance(fn.get('name'),str) or not fn['name']:
+        raise desk.Refuse('首个动作缺少工具名称')
+    try:
+        args=json.loads(fn.get('arguments'))
+    except (ValueError,TypeError) as exc:
+        raise desk.Refuse('首个动作的参数无法解析') from exc
+    name=fn['name']
+    fields={'value','box'} if name=='click' else set() if name in ('observe','close') else {'value'}
+    if not isinstance(args,dict) or set(args)!=fields:
+        raise desk.Refuse('首个动作的参数与工具不匹配')
+    if name=='click' and not valid_box(args['box']):
+        raise desk.Refuse('首个点击缺少有效的目标范围')
+    return dict(action=dict(tool=name,value=args.get('value')),box=args.get('box',[]),
+                discarded=len(calls)-1)
 
 
 def decode(raw, visual):
@@ -160,8 +190,7 @@ def decode(raw, visual):
         return '',None,[]
     ans=raw.get('answer')
     box=raw.get('box')
-    if not (visual and isinstance(box,list) and len(box)==4 and all(type(i) is int for i in box)
-            and 0<=box[0]<box[2]<=1000 and 0<=box[1]<box[3]<=1000):
+    if not visual or not valid_box(box):
         box=[]
     return ans.strip() if isinstance(ans,str) else '',raw.get('action'),box
 
@@ -250,6 +279,7 @@ class Session:
         self.steps=[]
         self.limit=limit
         self.calls=0
+        self.discarded=0
         self.correction=''
         self.domain=''
         self.domain_frame=0
@@ -319,6 +349,9 @@ class Session:
         if self.domain and not self.view:
             instruction+='无屏幕，请勿声称网页已加载。'
         if not remaining: instruction='已到预算末轮，只总结实际结果，不再执行。'
+        if self.discarded:
+            instruction+=f'上一轮只处理了第一步，后续 {self.discarded} 个动作均未执行。以 results 和最新观察为准。'
+            self.discarded=0
         context=messages[-1].content.rsplit('\n',1)[0]
         if not self.view:
             context=re.sub('^Screenshot:.*$', 'No screenshot available.',context,flags=re.M)
@@ -345,6 +378,9 @@ class Session:
                 self.stop('已到本轮上限，未执行新操作。'+(self.steps[-1]['result'] if self.steps else ''))
                 return
             self.plan=validate(action)
+            if isinstance(raw,dict) and raw.get('discarded'):
+                self.discarded=raw['discarded']
+                b.emit(progress='收到多个动作，先核对第一步')
         except desk.Refuse as exc:
             self.stop(str(exc))
             return
@@ -446,8 +482,12 @@ class Session:
             if self.domain and self.ring.newest().seq<=self.domain_frame:
                 self.message='已把 '+self.domain+' 交给 Zen，暂无新画面核实加载结果'
         else:
-            receipt=('已停止' if count else '未执行')+' · '+self.message.removeprefix('未执行 · ')[:60]
-            if self.forced and count: receipt='已使用本地备用'
+            if count:
+                receipt='已使用本地备用' if self.forced else f'已停止 · 已执行 {count} 步'
+            else:
+                # The drawer hides the receipt when it already matches the answer.
+                self.message='未执行 · '+self.message.removeprefix('未执行 · ')
+                receipt=self.message
         if self.domain and self.domain not in receipt:
             receipt+=' · '+self.domain
         return dict(answer=self.message,receipt=receipt,box=self.box if outcome.status=='done' else [],

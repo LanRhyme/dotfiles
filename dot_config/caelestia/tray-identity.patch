@@ -1,0 +1,26 @@
+--- a/modules/bar/popouts/Content.qml
++++ b/modules/bar/popouts/Content.qml
+@@ -16,10 +16,10 @@
+     readonly property Popout currentPopout: content.children.find(c => c.shouldBeActive) ?? null
+     readonly property Item current: currentPopout?.item ?? null
+ 
+-    readonly property var trayItemsToIndices: SystemTray.items.values.filter(i => i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id) && !InputStatus.merged(i.id)).reduce((acc, item, i) => {
+-        acc[item.id] = i;
+-        return acc;
+-    }, {})
++    // Match Tray.qml's icon order, including icons without menus.
++    // Electron applications can share the same StatusNotifierItem.id.
++    readonly property var visibleTrayItems: SystemTray.items.values.filter(i =>
++        i.status !== Status.Passive && !GlobalConfig.bar.tray.hiddenIcons.includes(i.id) && !InputStatus.merged(i.id))
+ 
+     implicitWidth: currentPopout ? currentPopout.implicitWidth + Tokens.padding.large * 2 : 0
+     implicitHeight: currentPopout ? currentPopout.implicitHeight + Tokens.padding.large * 2 : 0
+@@ -157,7 +157,7 @@
+ 
+                 required property SystemTrayItem modelData
+ 
+-                name: modelData===InputStatus.menuItem ? "traymenu-ime" : `traymenu${root.trayItemsToIndices[modelData.id]}`
++                name: modelData===InputStatus.menuItem ? "traymenu-ime" : `traymenu${root.visibleTrayItems.indexOf(modelData)}`
+                 sourceComponent: trayMenuComp
+ 
+                 Connections {
