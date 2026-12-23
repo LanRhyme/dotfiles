@@ -1,0 +1,480 @@
+--- /dev/null
++++ b/modules/dive/Dive.qml
+@@ -0,0 +1,386 @@
++pragma Singleton
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import QtQuick.Controls.Basic as Controls
++import Quickshell
++import Quickshell.Io
++import Quickshell.Wayland
++import Caelestia.Config
++import qs.components
++import qs.components.containers
++import qs.services
++import qs.modules.dashboard.studio as UI
++
++Singleton {
++    id: root
++    property bool locked: true
++    property bool opened: false
++    property bool pinned: false
++    property string monitor: ""
++    property bool go: false
++    readonly property var models: {"kimi-k3": "Kimi K3", "kimi-k3.1-pro": "Kimi K3.1 Pro", "glm-5.4": "GLM-5.4", "glm-5.3-flash": "GLM-5.3 Flash", "minimax-m4": "MiniMax M4", "minimax-m3.1-flash": "MiniMax M3.1 Flash", "mimo-v2.6-pro": "MiMo V2.6 Pro", "mimo-v2.6-flash": "MiMo V2.6 Flash", "step-5": "Step 5", "hy4-flash": "Hy4 Flash"}
++    property string modelId: "kimi-k3"
++    property bool picking: false
++    property bool needKey: false
++    property string action: ""
++    property string hint: ""
++    property string answer: ""
++    property string question: ""
++    property string usage: ""
++    property var shot: null
++    property var box: []
++    property bool marking: false
++    property bool stopping: false
++    property string queue: ""
++    readonly property bool busy: !!action || stopping
++    readonly property bool listening: action === "wake" || action === "voice"
++    readonly property bool canMark: !!shot && box.length === 4
++    readonly property bool panelVisible: opened && !locked && action !== "capture" && !marking
++
++    function reveal(screenName) {
++        if (opened || locked) return
++        monitor = screenName
++        pinned = false
++        opened = true
++        leave.restart()
++    }
++    function show() {
++        if (locked) return
++        if (!opened) monitor = Hypr.focusedMonitor?.name ?? ""
++        pinned = true
++        opened = true
++        marking = false
++    }
++    function stop() {
++        queue = ""
++        if (job.running) { stopping = true; job.signal(15) }
++        action = ""
++        shot = null
++        box = []
++        marking = false
++        hint = "已停止 · 临时图片和上下文已清除"
++    }
++    function close() {
++        leave.stop()
++        pinned = false
++        picking = false
++        opened = false
++        stop()
++        answer = question = usage = hint = ""
++        needKey = false
++        ask.clear()
++        token.clear()
++    }
++    function send(cmd, args = {}) {
++        if (!opened || locked || busy) return
++        if (!["reset","drop"].includes(cmd)) pinned = true
++        picking = false
++        if (cmd === "voice" || cmd === "wake") {
++            if (!Audio.source?.ready || Audio.sourceMuted) { hint = "请检查默认麦克风是否可用或已静音"; return }
++        }
++        if (cmd === "capture" || cmd === "drop" || cmd === "reset") {
++            shot = null
++            box = []
++        }
++        if (cmd === "reset") {
++            answer = question = usage = ""
++            ask.clear()
++            token.clear()
++            needKey = false
++        }
++        action = ["reset","drop"].includes(cmd) ? "" : cmd
++        hint = ({ask:"正在分析…",capture:"正在框选…",voice:"正在加载本地识别…",wake:"正在加载唤醒词…",speak:"正在本机朗读…"})[cmd] || ""
++        queue += JSON.stringify(Object.assign({op:cmd},args)) + "\n"
++        if (job.running) flush()
++        else { job.stdinEnabled = true; job.running = true }
++    }
++    function flush() {
++        if (queue) { job.write(queue); queue = "" }
++    }
++    function submit() {
++        if (!ask.text.trim() || busy || (needKey && !token.text.trim())) return
++        box = []
++        send("ask",{model:modelId,provider:go ? "go":"codex", text:ask.text.trim(),token:go ? token.text:""})
++        token.clear()
++    }
++    function receive(data) {
++        if (locked || !opened || stopping) return
++        if (data.status) { hint = data.status; return }
++        action = ""
++        hint = data.error || ""
++        if (data.needKey) { needKey = true; hint = "检查 Go 密钥或权限 · 手填密钥仅本次使用" }
++        if (data.image) { shot = data; hint = "预览已就绪 · 发送时附带此图" }
++        if (data.transcript !== undefined) {
++            if (data.transcript) ask.text = data.transcript
++            hint = data.transcript ? "已转写，请核对后发送" : "未识别到语音"
++        }
++        if (data.answer) {
++            question = ask.text
++            ask.clear()
++            answer = data.answer
++            usage = data.usage
++            box = data.box
++            needKey = false
++            scroll.contentY = 0
++            if (canMark) { marking = true; expire.restart() }
++        }
++    }
++    onLockedChanged: if (locked && opened) close()
++    Connections {
++        target: Audio
++        function onSourceMutedChanged() { if (Audio.sourceMuted && root.listening) root.stop() }
++        function onSourceChanged() { if (root.listening) root.stop() }
++    }
++    IpcHandler {
++        target: "meowdive"
++        function toggle(): void { if (root.opened) root.close(); else root.show() }
++        function status(): string { return root.opened ? root.action || "open" : "closed" }
++    }
++    Process {
++        id: job
++        command: ["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/meowdive/bridge.py"]
++        onStarted: root.flush()
++        stdout: SplitParser {
++            onRead: line => {
++                try { root.receive(JSON.parse(line)) }
++                catch (_) { root.action = ""; root.hint = "无法解析本地响应" }
++            }
++        }
++        onExited: {
++            if (!root.stopping && root.opened) root.hint = "本地会话已退出，请重试"
++            root.stopping = false
++            root.queue = root.action = ""
++            root.shot = null
++            root.box = []
++        }
++    }
++    Timer {
++        id:leave
++        interval:330
++        onTriggered: if (!over.hovered && !root.pinned && !root.busy && !root.marking) root.close()
++    }
++    Timer { id: expire; interval: 3800; onTriggered: root.marking = false }
++
++    StyledWindow {
++        id: panel
++        name: "meowdive"
++        screen: Quickshell.screens.find(s => s.name === root.monitor) ?? Quickshell.screens[0]
++        visible: root.panelVisible
++        WlrLayershell.layer: WlrLayer.Overlay
++        WlrLayershell.exclusionMode: ExclusionMode.Ignore
++        WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
++        anchors.left: true
++        anchors.bottom: true
++        implicitWidth: Math.min(432, screen.width - 44)
++        implicitHeight: Math.min(body.implicitHeight + 36, screen.height - 32)
++        mask: Region { item: surface }
++        StyledRect {
++            id: surface
++            anchors.fill: parent
++            HoverHandler {
++                id:over
++                onHoveredChanged: if (hovered) leave.stop(); else leave.restart()
++            }
++            transform: Translate {
++                y: root.panelVisible ? 0 : 24
++                Behavior on y { NumberAnimation { duration:160; easing.type:Easing.OutCubic } }
++            }
++            radius: Tokens.rounding.extraLarge
++            color: Colours.palette.m3surfaceContainer
++            border.width: 1
++            border.color: Colours.palette.m3outlineVariant
++            clip: true
++            Keys.onEscapePressed: root.close()
++            ColumnLayout {
++                id: body
++                x: 18; y: 18
++                width: parent.width - 36
++                spacing: 11
++                RowLayout {
++                    MaterialIcon { text:"auto_awesome"; color:Colours.palette.m3primary }
++                    StyledText { text:"MeowDive"; font:Tokens.font.title.medium; Layout.fillWidth:true }
++                    UI.Action {
++                        glyph:"push_pin"; active:root.pinned; subtle:true
++                        Accessible.name:root.pinned ? "取消固定" : "固定面板"
++                        onClicked:root.pinned=!root.pinned
++                    }
++                    UI.Action { text:"新对话"; subtle:true; enabled:!root.busy; onClicked:root.send("reset") }
++                    UI.Action { glyph:"close"; subtle:true; onClicked: root.close() }
++                }
++                RowLayout {
++                    Repeater {
++                        model:["Codex","OpenCode Go"]
++                        UI.Action {
++                            required property int index
++                            required property string modelData
++                            text:modelData
++                            active:root.go === (index === 1)
++                            enabled:!root.busy
++                            onClicked: {
++                                if (active) return
++                                const draft=ask.text
++                                root.send("reset")
++                                root.go=index===1
++                                ask.text=draft
++                            }
++                        }
++                    }
++                    Item { Layout.fillWidth:true }
++                    UI.Action { glyph:"screenshot_region"; text:"框选"; enabled:!root.busy; onClicked:root.send("capture") }
++                }
++                RowLayout {
++                    visible: root.go
++                    StyledText { text:"视觉模型"; color:Colours.palette.m3onSurfaceVariant; Layout.fillWidth:true }
++                    UI.Action {
++                        enabled: !root.busy
++                        text:root.models[root.modelId]
++                        glyph:root.picking ? "expand_less" : "expand_more"
++                        active:root.picking
++                        onClicked:root.picking=!root.picking
++                    }
++                }
++                GridLayout {
++                    visible:root.go && root.picking
++                    Layout.fillWidth:true
++                    columns:2
++                    Repeater {
++                        model:Object.keys(root.models)
++                        UI.Action {
++                            required property string modelData
++                            Layout.fillWidth:true
++                            text:root.models[modelData]
++                            glyph:active ? "check" : ""
++                            active:root.modelId===modelData
++                            onClicked: { root.modelId=modelData; root.picking=false }
++                        }
++                    }
++                }
++                StyledRect {
++                    visible: !root.picking
++                    Layout.fillWidth:true
++                    implicitHeight: root.shot ? 134 : 84
++                    color:Colours.palette.m3surfaceContainerHigh
++                    radius:Tokens.rounding.medium
++                    Image {
++                        anchors.fill:parent; anchors.margins:6
++                        fillMode:Image.PreserveAspectFit
++                        cache:false
++                        source:root.shot?.image ?? ""
++                        sourceSize.width:800
++                    }
++                    ColumnLayout {
++                        visible:!root.shot
++                        anchors.centerIn:parent
++                        StyledText { Layout.alignment:Qt.AlignHCenter; text:root.go ? "OpenCode Go  ·  编程与报错分析" : "可以直接提问，或框选报错区域"; font:Tokens.font.body.medium }
++                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"只在点发送时提交问题和预览图"; color:Colours.palette.m3onSurfaceVariant }
++                    }
++                    UI.Action {
++                        visible:!!root.shot
++                        enabled:!root.busy
++                        anchors.right:parent.right; anchors.top:parent.top; anchors.margins:6
++                        glyph:"close"; onClicked:root.send("drop")
++                    }
++                }
++                Flickable {
++                    id: scroll
++                    visible:!!root.answer && !root.picking
++                    Layout.fillWidth:true
++                    implicitHeight:Math.min(reply.implicitHeight, Math.max(80,panel.screen.height-620),200)
++                    clip:true
++                    contentWidth:width
++                    contentHeight:reply.implicitHeight
++                    boundsBehavior:Flickable.StopAtBounds
++                    Controls.ScrollBar.vertical: Controls.ScrollBar {}
++                    ColumnLayout {
++                        id: reply
++                        width:parent.width-12
++                        StyledText {
++                            text:root.question
++                            Layout.fillWidth:true
++                            color:Colours.palette.m3primary
++                            elide:Text.ElideRight
++                        }
++                        StyledText {
++                            text:root.answer
++                            Layout.fillWidth:true
++                            wrapMode:Text.Wrap
++                            font:Tokens.font.body.medium
++                        }
++                    }
++                }
++                RowLayout {
++                    visible:!!root.answer && !root.picking
++                    StyledText { Layout.fillWidth:true; elide:Text.ElideRight; text:root.usage; color:Colours.palette.m3onSurfaceVariant }
++                    UI.Action { visible:root.canMark; enabled:!root.busy; text:"标注"; glyph:"crop_free"; onClicked:{root.marking=true;expire.restart()} }
++                    UI.Action { text:"朗读"; glyph:"volume_up"; enabled:!root.busy; onClicked:root.send("speak",{text:root.answer}) }
++                }
++                UI.Field {
++                    id: token
++                    visible:root.needKey
++                    Layout.fillWidth:true
++                    echoMode:TextInput.Password
++                    placeholderText:"OpenCode Go API Key · 仅本次会话"
++                    enabled:!root.busy
++                }
++                UI.Field {
++                    id: ask
++                    Layout.fillWidth:true
++                    placeholderText:root.go ? "描述代码或开发工具问题…" : "想问什么？"
++                    enabled:!root.busy
++                    onActiveFocusChanged:if (activeFocus) root.pinned=true
++                    onAccepted:root.submit()
++                    Keys.onEscapePressed:root.close()
++                }
++                RowLayout {
++                    UI.Action { text:"说话"; glyph:"mic"; enabled:!root.busy; onClicked:root.send("voice") }
++                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:!root.busy; onClicked:root.send("wake") }
++                    Item { Layout.fillWidth:true }
++                    UI.Action {
++                        text:root.busy ? "停止" : "发送"
++                        glyph:root.busy ? "stop" : "arrow_upward"
++                        active:true
++                        enabled:!root.stopping && (root.busy || (!!ask.text.trim() && (!root.needKey || !!token.text.trim())))
++                        onClicked: { if (root.busy) root.stop(); else root.submit() }
++                    }
++                }
++                StyledText {
++                    Layout.fillWidth:true
++                    wrapMode:Text.Wrap
++                    color:root.listening ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++                    text:root.hint || (root.picking ? "模型可用性取决于 Go 订阅和区域" : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭")
++                }
++            }
++        }
++    }
++    Variants {
++        model: root.marking && root.canMark && !root.locked ? Quickshell.screens.filter(s=>s.name===root.shot.screen) : []
++        StyledWindow {
++            id: overlay
++            required property ShellScreen modelData
++            screen: modelData
++            name:"dive-mark"
++            WlrLayershell.layer:WlrLayer.Overlay
++            WlrLayershell.exclusionMode:ExclusionMode.Ignore
++            WlrLayershell.keyboardFocus:WlrKeyboardFocus.None
++            mask:Region {}
++            anchors { left:true; top:true; right:true; bottom:true }
++            readonly property var rect:root.shot ?? ({x:0,y:0,w:0,h:0})
++            readonly property var b:root.canMark ? root.box : [0,0,0,0]
++            Rectangle {
++                x:overlay.rect.x+overlay.rect.w*overlay.b[0]/1000-4
++                y:overlay.rect.y+overlay.rect.h*overlay.b[1]/1000-4
++                width:Math.max(12,overlay.rect.w*(overlay.b[2]-overlay.b[0])/1000+8)
++                height:Math.max(12,overlay.rect.h*(overlay.b[3]-overlay.b[1])/1000+8)
++                radius:10
++                color:Qt.alpha(Colours.palette.m3primary,0.13)
++                border.width:3; border.color:Colours.palette.m3primary
++                Rectangle {
++                    anchors.fill:parent; anchors.margins:-2
++                    radius:12; color:"transparent"
++                    border.width:2; border.color:Colours.palette.m3surface
++                }
++            }
++        }
++    }
++}
+--- a/modules/dashboard/Studio.qml
++++ b/modules/dashboard/Studio.qml
+@@ -6,10 +6,12 @@
+ import Caelestia.Config
+ import qs.components
+ import qs.services
++import qs.modules.dive
+ import "studio" as UI
+
+ Item {
+     id: root
++    signal diveRequested()
+     required property bool selected
+     readonly property int page: StudioState.page
+     implicitWidth: 932
+@@ -58,6 +60,12 @@
+                   "    ·    "+(overview.devices.length ? overview.online+" / 3 在线" : overview.failed ? "设备读取失败" : "检测设备中")
+         }
+         UI.Action {
++            text:"MeowDive"
++            glyph:"auto_awesome"
++            active:Dive.opened
++            onClicked: { root.diveRequested(); Dive.show() }
++        }
++        UI.Action {
+             glyph:"refresh"
+             text: StudioState.computing ? "统计中" : "刷新"
+             subtle:true
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -240,7 +240,11 @@
+             Component {
+                 id: workbenchComponent
+
+-                Studio { id: bench; selected: root.screenState.dashboard && view.currentItem?.item === bench }
++                Studio {
++                    id: bench
++                    selected: root.screenState.dashboard && view.currentItem?.item === bench
++                    onDiveRequested: root.screenState.dashboard = false
++                }
+             }
+
+             Component {
+--- a/modules/drawers/Interactions.qml
++++ b/modules/drawers/Interactions.qml
+@@ -3,6 +3,7 @@
+ import Quickshell
+ import Caelestia.Config
+ import qs.components
++import qs.modules.dive
+ import qs.components.controls
+ import qs.modules.bar as Bar
+ import qs.modules.bar.popouts as BarPopouts
+@@ -104,6 +105,14 @@
+         if (fullscreen) {
+             root.panels.osd.hovered = inRightPanel(panels.osdWrapper, x, y);
+             return;
++        }
++
++        // Use only the bottom seam, below the power button.
++        if (!pressed && x >= 0 && x < Math.min(120, width / 5) && y >= height - 3
++                && !screenState.session && !screenState.launcher && !screenState.dashboard) {
++            popouts.hasCurrent = false
++            Dive.reveal(screen.name)
++            return
+         }
+
+         // Show bar in non-exclusive mode on hover
+--- a/shell.qml
++++ b/shell.qml
+@@ -9,6 +9,7 @@
+ import Quickshell
+ import Caelestia.Config
+ import qs.services
++import qs.modules.dive
+ import qs.modules.areapicker
+ import qs.modules.background
+ import qs.modules.drawers
+@@ -52,6 +53,12 @@
+         id: lock
+     }
+
++    Binding {
++        target: Dive
++        property: "locked"
++        value: lock.lock.locked
++    }
++
+     // Daemons
+     Shortcuts {}
+     ActivityIsland {
