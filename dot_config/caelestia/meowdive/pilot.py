@@ -525,7 +525,10 @@ class Session:
                 if self.view and target:
                     self.view.hide()
                     self.view.verify(target,self.box)
-                feedback=desk.execute(op,v,target)
+                if op=='type':
+                    feedback=desk.execute(op,v,target,question=self.question)
+                else:
+                    feedback=desk.execute(op,v,target)
             if op=='launch' and v not in desk.APPS:
                 self.domain=desk.homepage(v)
                 self.domain_frame=frame.seq

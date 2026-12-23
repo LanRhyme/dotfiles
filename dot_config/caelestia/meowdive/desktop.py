@@ -157,7 +157,58 @@ def find_control(op,value,target):
     return found[0]
 
 
-def accessible(op,value,target,verify=None):
+def keyboard_insert(node,value,target,question):
+    """One guarded plain-text write when AT-SPI only exposes Text."""
+    from gi.repository import Atspi as A
+    if (not re.search(r'输入(?!框|法|栏|的|了|过)|键入|填入|填写|填上|填进|打上|\b(?:type|fill|enter text)\b',question,re.I)
+            or re.search(r'不要|禁止|别填|别输|别打|不用|请勿|无需|不必|不许|不准|不能|先不|如何|怎么|为什么|只看|只说|只分析|只告诉|do not|don.t',question,re.I)):
+        raise Refuse('需要明确要求输入文字，未使用备用键盘')
+    app=target[2] or ''
+    if not app or re.search('term|alacritty|kitty|foot|konsole|wezterm|ghostty|contour|tilix|guake|yakuake',app,re.I):
+        raise Refuse('当前窗口不支持备用输入')
+    if not isinstance(value,str) or not value.strip() or len(value)>160 or not value.isprintable():
+        raise Refuse('只允许输入单行普通文字')
+
+    node.clear_cache()
+    state=node.get_state_set()
+    required=(A.StateType.SHOWING,A.StateType.VISIBLE,A.StateType.ENABLED,
+              A.StateType.FOCUSED,A.StateType.EDITABLE,A.StateType.SINGLE_LINE)
+    if (node.get_role() not in (A.Role.ENTRY,A.Role.TEXT)
+            or not all(state.contains(k) for k in required)):
+        raise Refuse('未核实普通单行输入框，不使用备用键盘')
+    attrs=node.get_attributes()
+    hints=' '.join([question,node.get_name() or '',node.get_description() or '',
+                    *[str(v) for v in attrs.values()]])
+    if (re.search(r'密码|口令|密钥|验证码|支付|银行卡|令牌|passw|passwd|secret|token|otp|\bpin\b|one.time.code|credit.card|cvv',hints,re.I)
+            or attrs.get('tag','input').lower()!='input'
+            or any(attrs.get(k,'text').lower() not in ('text','search') for k in ('type','text-input-type'))):
+        raise Refuse('该输入框可能包含敏感信息，不使用备用键盘')
+    if node.get_character_count()!=0 or node.get_caret_offset()!=0 or node.get_n_selections()!=0:
+        raise Refuse('备用键盘仅用于空白输入框，请先核对内容')
+    # Recheck focus after the accessibility calls, which can block.
+    node.clear_cache()
+    if (niri('overview-state')['is_open'] or not node.get_state_set().contains(A.StateType.FOCUSED)
+            or node.get_character_count()!=0 or focused()!=target):
+        raise Refuse('窗口已切换，已取消输入')
+    # Stdin keeps the text out of argv. Never send Enter, paste, or retry
+    # after a partial or uncertain write.
+    try:
+        sent=subprocess.run(['/usr/bin/wtype','-'],input=value.encode(),timeout=3,
+                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        if sent.returncode==0:
+            for delay in (.06,.12,.20):
+                time.sleep(delay)
+                node.clear_cache()
+                if focused()!=target or not node.get_state_set().contains(A.StateType.FOCUSED):
+                    break
+                if node.get_character_count()==len(value):
+                    return '已通过备用键盘填入文字，未按回车'
+    except Exception:
+        pass
+    raise Refuse('无法核实输入结果，请检查输入框，未重试')
+
+
+def accessible(op,value,target,verify=None,*,question=''):
     try:
         node,index=find_control(op,value,target)
     except Refuse:
@@ -174,6 +225,11 @@ def accessible(op,value,target,verify=None):
     if op=='type':
         if not node.get_state_set().contains(A.StateType.FOCUSED):
             raise Refuse('输入焦点已改变')
+        interfaces={iface.rsplit('.',1)[-1] for iface in node.get_interfaces()}
+        if 'EditableText' not in interfaces:
+            if 'Text' not in interfaces:
+                raise Refuse('无法核实输入框内容，未输入')
+            return keyboard_insert(node,value,target,question)
         ok = node.insert_text(node.get_caret_offset(),value,len(value.encode()))
     else:
         ok = (control_name(node.get_name() or '')==wanted and
@@ -246,7 +302,7 @@ def zen(host=None):
         time.sleep(.12)
 
 
-def execute(op, value, target):
+def execute(op, value, target, *, question=''):
     if op=='help':
         return ('打开我的浏览器、启动 IDEA、打开文件管理器、打开终端、打开 VS Code、打开 Zed、打开 ChatGPT、切换到浏览器、切到工作区 2、关闭当前窗口、音量调到 30%、亮度调到 60%、麦克风静音、切换麦克风、打开浏览器并搜索 Linux、点击保存按钮、输入文字你好')
     if op=='launch' and value not in APPS:
@@ -278,7 +334,7 @@ def execute(op, value, target):
         if op=='close':
             call('niri','msg','action','close-window','--id',str(target[0]))
             return '已请求关闭窗口'
-        return accessible(op,value,target)
+        return accessible(op,value,target,question=question)
     if op in ('volume','light'):
         if isinstance(value,int) and not (0 if op=='volume' else 5)<=value<=100:
             raise Refuse('音量范围为 0–100，亮度范围为 5–100')
