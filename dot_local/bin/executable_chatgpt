@@ -1,13 +1,27 @@
 #!/bin/sh
-# Only cold launches select the private display. Do not disturb a live instance.
+# Only switch the X server after the previous client has exited.
 bridge="${XDG_RUNTIME_DIR:-/nonexistent}/chatgpt-layer"
-if [ -n "${NIRI_SOCKET:-}" ] && [ "${CHATGPT_LAYER:-1}" = 1 ] &&
-   [ -x "$HOME/.local/opt/chatgpt-layer/xwayland-satellite" ] &&
-   { ! /usr/bin/pgrep -u "$(id -u)" -x ChatGPT >/dev/null || /usr/bin/systemctl --user is-active --quiet chatgpt-layer.service; } &&
-   /usr/bin/systemctl --user start chatgpt-layer.service &&
-   [ -s "$bridge/authority" ] && read -r display < "$bridge/display" &&
-   [ -S "/tmp/.X11-unix/X${display#:}" ]; then
-    export DISPLAY="$display" XAUTHORITY="$bridge/authority"
+satellite="$HOME/.local/opt/chatgpt-layer/xwayland-satellite"
+prepare_chatgpt_layer() {
+    if /usr/bin/pgrep -u "$(id -u)" -x ChatGPT >/dev/null; then
+        /usr/bin/systemctl --user is-active --quiet chatgpt-layer.service || return 1
+    else
+        pid=$(/usr/bin/systemctl --user show -p MainPID --value chatgpt-layer.service) || return 1
+        if [ "${pid:-0}" -gt 0 ] && [ -e "/proc/$pid/exe" ] &&
+           ! [ "/proc/$pid/exe" -ef "$satellite" ]; then
+            # Pick up a replaced bridge on cold launch only.
+            /usr/bin/pgrep -u "$(id -u)" -x ChatGPT >/dev/null && return 1
+            /usr/bin/systemctl --user try-restart chatgpt-layer.service || return 1
+        fi
+        /usr/bin/systemctl --user start chatgpt-layer.service || return 1
+    fi
+    [ -s "$bridge/authority" ] && read -r display < "$bridge/display" &&
+        [ -S "/tmp/.X11-unix/X${display#:}" ] || return 1
+    DISPLAY="$display" XAUTHORITY="$bridge/authority" "$HOME/.local/bin/chatgpt-layer-ime" || return 1
+    export DISPLAY="$display" XAUTHORITY="$bridge/authority" GTK_IM_MODULE=fcitx XMODIFIERS=@im=fcitx
+}
+if [ -n "${NIRI_SOCKET:-}" ] && [ "${CHATGPT_LAYER:-1}" = 1 ] && [ -x "$satellite" ]; then
+    prepare_chatgpt_layer || printf '%s\n' 'ChatGPT Layer unavailable, using session display' >&2
 fi
 # Start the per-user Prism daemon only when using this launcher.
 if [ -r "$HOME/.local/opt/codex-prism-plus/bin/codex-prism.mjs" ] &&

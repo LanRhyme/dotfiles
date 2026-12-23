@@ -1,0 +1,25 @@
+#!/bin/sh
+# Connect the running Fcitx daemon before Electron creates its GTK input contexts.
+set -eu
+base="${XDG_RUNTIME_DIR:?}/chatgpt-layer"
+[ "$XAUTHORITY" = "$base/authority" ] && [ "$DISPLAY" = "$(cat "$base/display")" ] || exit 1
+connected() {
+    LC_ALL=C /usr/bin/xprop -root XIM_SERVERS 2>/dev/null | grep -q '@server=fcitx'
+}
+connected && exit 0
+exec 9>"$base/fcitx.lock"
+/usr/bin/flock -w 3 9 || exit 1
+connected && exit 0
+/usr/bin/fcitx5-remote --check >/dev/null || exit 1
+account="SI:localuser:$(id -un)"
+if ! LC_ALL=C /usr/bin/xhost | grep -Fxq "$account"; then
+    trap '/usr/bin/xhost "-$account" >/dev/null' EXIT
+    trap 'exit 1' INT HUP TERM
+    /usr/bin/xhost "+$account" >/dev/null
+fi
+/usr/bin/timeout 2 /usr/bin/fcitx5-remote -x
+for n in $(seq 1 30); do
+    connected && exit 0
+    sleep .05
+done
+exit 1

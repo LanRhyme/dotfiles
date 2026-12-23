@@ -55,7 +55,7 @@ index 664c909..95b5aa9 100644
  push_events!(XdgToplevel);
  push_events!(XdgPopup);
 diff --git a/src/server/dispatch.rs b/src/server/dispatch.rs
-index 3815022..f106c6b 100644
+index 3815022..c4dd086 100644
 --- a/src/server/dispatch.rs
 +++ b/src/server/dispatch.rs
 @@ -93,7 +93,8 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
@@ -79,8 +79,20 @@ index 3815022..f106c6b 100644
              }
              other => warn!("unhandled surface request: {other:?}"),
          }
+@@ -537,7 +540,10 @@ impl<S: X11Selection>
+                     client.get_relative_pointer(&client_pointer, &state.qh, entity)
+                 };
+                 let server = data_init.init(id, entity);
+-                state.world.spawn_at(entity, (server, client));
++                state.world.spawn_at(
++                    entity,
++                    (server, client, super::event::PointerOwner(pointer_entity)),
++                );
+             }
+             _ => warn!("unhandled relative pointer request: {request:?}"),
+         }
 diff --git a/src/server/event.rs b/src/server/event.rs
-index acf51d9..820c348 100644
+index acf51d9..c238c45 100644
 --- a/src/server/event.rs
 +++ b/src/server/event.rs
 @@ -61,6 +61,7 @@ pub(super) struct SurfaceBundle {
@@ -134,6 +146,237 @@ index acf51d9..820c348 100644
          let (surface, attach, callback) = state
              .world
              .query_one_mut::<(
+@@ -553,6 +576,71 @@ impl Event for client::wl_seat::Event {
+ }
+ 
+ struct PendingEnter(client::wl_pointer::Event);
++pub(super) struct PointerOwner(pub Entity);
++
++// Keep an output-space anchor while Chromium moves/resizes its transparent
++// canvas. A motion event may still be relative to the previous compositor frame.
++struct OverlayPointer {
++    surface: Entity,
++    position: [f64; 2],
++    pressed: bool,
++    relative: bool,
++    pending: Option<u32>,
++    fallback: Option<[f64; 2]>,
++}
++
++impl OverlayPointer {
++    fn delta(&mut self, dx: f64, dy: f64, scale: f64, time: u32) {
++        if self.pressed {
++            self.position[0] += dx * scale;
++            self.position[1] += dy * scale;
++            self.pending = Some(time);
++            self.relative = true;
++        }
++    }
++    fn absolute(&mut self, local: [f64; 2], origin: [f64; 2], time: u32) -> bool {
++        if self.pressed {
++            // Absolute and relative events can arrive in either order.
++            self.pending = Some(time);
++            if !self.relative {
++                // Retain the first frame for devices without relative events.
++                self.fallback = Some([local[0] + origin[0], local[1] + origin[1]]);
++            }
++            return false;
++        }
++        self.position = [local[0] + origin[0], local[1] + origin[1]];
++        true
++    }
++    fn local(&mut self, origin: [f64; 2]) -> Option<(u32, f64, f64)> {
++        if let Some(pos) = self.fallback.take() {
++            if !self.relative {
++                self.position = pos;
++            }
++        }
++        self.pending.take().map(|time| {
++            (
++                time,
++                self.position[0] - origin[0],
++                self.position[1] - origin[1],
++            )
++        })
++    }
++}
++fn flush_overlay_pointer(world: &World, target: Entity) {
++    let Ok(mut pointer) = world.get::<&mut OverlayPointer>(target) else {
++        return;
++    };
++    let Ok(window) = world.get::<&WindowData>(pointer.surface) else {
++        return;
++    };
++    let dims = window.attrs.dims;
++    if let Some((time, x, y)) = pointer.local([dims.x as f64, dims.y as f64]) {
++        if let Ok(server) = world.get::<&WlPointer>(target) {
++            server.motion(time, x, y);
++        }
++    }
++}
++
+ enum CurrentSurface {
+     Xwayland(Entity),
+     Decoration(Entity),
+@@ -652,6 +740,24 @@ impl Event for client::wl_pointer::Event {
+                 let server = state.world.get::<&WlPointer>(target).unwrap();
+                 cmd.insert(target, (*scale,));
+ 
++                if matches!(role, SurfaceRole::Overlay(..)) {
++                    let e = surface_entity.unwrap();
++                    let dims = state.world.get::<&WindowData>(e).unwrap().attrs.dims;
++                    cmd.insert_one(
++                        target,
++                        OverlayPointer {
++                            surface: e,
++                            position: [
++                                surface_x * scale.0 + dims.x as f64,
++                                surface_y * scale.0 + dims.y as f64,
++                            ],
++                            pressed: false,
++                            relative: false,
++                            pending: None,
++                            fallback: None,
++                        },
++                    );
++                }
+                 let surface_is_popup = matches!(role, SurfaceRole::Popup(_));
+                 let mut do_enter = || {
+                     debug!("pointer entering {} ({serial} {})", surface.id(), scale.0);
+@@ -691,6 +797,7 @@ impl Event for client::wl_pointer::Event {
+                 cmd.run_on(&mut state.world);
+             }
+             Self::Leave { serial, surface } => {
++                let _ = state.world.remove_one::<OverlayPointer>(target);
+                 let _ = state.world.remove_one::<PendingEnter>(target);
+                 if !surface.is_alive() {
+                     return;
+@@ -735,6 +842,22 @@ impl Event for client::wl_pointer::Event {
+                         return;
+                     }
+                 }
++                if let Ok(mut pointer) = state.world.get::<&mut OverlayPointer>(target) {
++                    if let Ok(window) = state.world.get::<&WindowData>(pointer.surface) {
++                        let dims = window.attrs.dims;
++                        let scale = state
++                            .world
++                            .get::<&SurfaceScaleFactor>(target)
++                            .map_or(1., |s| s.0);
++                        if !pointer.absolute(
++                            [surface_x * scale, surface_y * scale],
++                            [dims.x as f64, dims.y as f64],
++                            time,
++                        ) {
++                            return;
++                        }
++                    }
++                }
+                 let (server, scale) = state
+                     .world
+                     .query_one_mut::<(&WlPointer, &SurfaceScaleFactor)>(target)
+@@ -769,6 +892,14 @@ impl Event for client::wl_pointer::Event {
+                     return;
+                 };
+ 
++                if button == 0x110 {
++                    flush_overlay_pointer(&state.world, target);
++                    if let Ok(mut pointer) = state.world.get::<&mut OverlayPointer>(target) {
++                        pointer.pressed =
++                            button_state == WEnum::Value(client::wl_pointer::ButtonState::Pressed);
++                        pointer.relative = false;
++                    }
++                }
+                 let (server, seat, current_surface) = query.get().unwrap();
+ 
+                 // from linux/input-event-codes.h
+@@ -798,6 +929,9 @@ impl Event for client::wl_pointer::Event {
+                 cmd.run_on(&mut state.world);
+             }
+             _ => {
++                if matches!(self, Self::Frame) {
++                    flush_overlay_pointer(&state.world, target);
++                }
+                 let (server, current_surface) = state
+                     .world
+                     .query_one_mut::<(&WlPointer, Option<&CurrentSurface>)>(target)
+@@ -1451,6 +1585,25 @@ impl Event for c_dmabuf::zwp_linux_dmabuf_feedback_v1::Event {
+ 
+ impl Event for zwp_relative_pointer_v1::Event {
+     fn handle<C: XConnection>(self, target: Entity, state: &mut ServerState<C>) {
++        if let Self::RelativeMotion {
++            utime_hi,
++            utime_lo,
++            dx,
++            dy,
++            ..
++        } = self
++        {
++            if let Ok(owner) = state.world.get::<&PointerOwner>(target) {
++                if let Ok(mut pointer) = state.world.get::<&mut OverlayPointer>(owner.0) {
++                    let scale = state
++                        .world
++                        .get::<&SurfaceScaleFactor>(owner.0)
++                        .map_or(1., |s| s.0);
++                    let time = (((utime_hi as u64) << 32) | utime_lo as u64) / 1000;
++                    pointer.delta(dx, dy, scale, time as u32);
++                }
++            }
++        }
+         let server = state.world.get::<&RelativePointerServer>(target).unwrap();
+         simple_event_shunt! {
+             server, self => [
+@@ -1749,3 +1902,51 @@ impl Event for zwp_tablet_pad_strip_v2::Event {
+         }
+     }
+ }
++
++#[cfg(test)]
++mod overlay_drag_tests {
++    use super::*;
++    #[test]
++    fn moving_canvas_while_pressed() {
++        for relative_first in [true, false] {
++            let mut p = OverlayPointer {
++                surface: Entity::DANGLING,
++                position: [832., 436.],
++                pressed: true,
++                relative: false,
++                pending: None,
++                fallback: None,
++            };
++            for i in 1..=64 {
++                if relative_first {
++                    p.delta(3., -1., 1., i);
++                }
++                assert!(!p.absolute([832., 436.], [0., 0.], i));
++                if !relative_first {
++                    p.delta(3., -1., 1., i);
++                }
++                let origin = if i % 2 == 0 { 805. } else { 0. };
++                let (_, x, y) = p.local([origin, 0.]).unwrap();
++                assert_eq!(x + origin, 832. + 3. * i as f64);
++                assert_eq!(y, 436. - i as f64);
++                assert!(p.local([origin, 0.]).is_none());
++            }
++            p.pressed = false;
++            assert!(p.absolute([5., 20.], [805., 0.], 98));
++            assert_eq!(p.position, [810., 20.]);
++        }
++    }
++    #[test]
++    fn absolute_device_fallback() {
++        let mut p = OverlayPointer {
++            surface: Entity::DANGLING,
++            position: [0., 0.],
++            pressed: true,
++            relative: false,
++            pending: None,
++            fallback: None,
++        };
++        p.absolute([20., 50.], [130., 120.], 10);
++        assert_eq!(p.local([140., 100.]), Some((10, 10., 70.)));
++    }
++}
 diff --git a/src/server/mod.rs b/src/server/mod.rs
 index a436331..a181a22 100644
 --- a/src/server/mod.rs

@@ -10,7 +10,7 @@ test "$(git rev-parse HEAD)" = b83eab900644e4c7c77982ce3d44cb490f0c5e1d
 git apply "$HOME/.config/chatgpt-layer/satellite.patch"
 cargo build --locked --features systemd -j 5
 mkdir -m700 "$work/test-runtime"
-XDG_RUNTIME_DIR="$work/test-runtime" cargo test --locked -j 5 --lib server::tests
+XDG_RUNTIME_DIR="$work/test-runtime" cargo test --locked -j 5 --lib server::
 dest="$HOME/.local/opt/chatgpt-layer"
 install -d "$dest"
 install -m644 LICENSE "$dest/"
