@@ -187,6 +187,11 @@ def live(folder, provider, model, token):
                 interrupt()
             if len(question) > 512:
                 raise b.Problem('单次语音过长，未发送')
+            from desktop import route
+            local = route(question, live=True)
+            if local:
+                b.emit(question=question, local=True, **local)
+                return
             if turns >= MAX_TURNS:
                 break
             turns += 1

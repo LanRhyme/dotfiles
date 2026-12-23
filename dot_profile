@@ -1,0 +1,13 @@
+export BROWSER="$HOME/.local/bin/zen"
+export TERM=alacritty
+export QT_QPA_PLATFORMTHEME="qt5ct"
+export GTK_THEME=adw-gtk3-dark
+
+. "$HOME/.local/bin/env"
+
+
+# Added by Antigravity CLI installer
+export PATH="/home/lanrhyme/.local/bin:$PATH"
+. "$HOME/.cargo/env"
+export XCURSOR_THEME=Bibata-Modern-Classic
+export XCURSOR_SIZE=16

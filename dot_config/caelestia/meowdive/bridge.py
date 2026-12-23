@@ -1,4 +1,4 @@
-"""Local MeowDive session. Explicit send only. No action execution."""
+"""MeowDive session. Only direct user input reaches the local action parser."""
 import base64, ctypes as ct, json, os, re, signal, subprocess as sp, sys, tempfile, time, uuid
 from pathlib import Path
 from urllib import request, error
@@ -284,6 +284,10 @@ def serve(folder):
                 session=uuid.uuid4().hex
                 message=change_key(op,req.pop('token',''))
                 emit(keyMessage=message,customKey=CUSTOM.exists())
+            elif op=='approve':
+                from desktop import route
+                pending=req['proposal']
+                emit(**route(pending['text'],approval=pending))
             elif op=='ask':
                 who=req['provider']
                 if who!=provider:
@@ -292,6 +296,11 @@ def serve(folder):
                     provider=who
                 question=req['text'].strip()[:512]
                 if not question: raise Problem('请先输入问题')
+                from desktop import route
+                local=route(question)
+                if local:
+                    emit(**local)
+                    continue
                 prompt=json.dumps(dict(history=history[-3:],question=question),ensure_ascii=False)
                 if who=='go':
                     ephemeral=req.get('token','').strip()

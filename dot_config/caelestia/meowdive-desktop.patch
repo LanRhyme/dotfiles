@@ -1,0 +1,184 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -14,6 +14,29 @@
+
+ Singleton {
+     id: root
++    property var proposal: null
++    onProposalChanged: {
++        if (proposal) reviewTimeout.restart()
++        else reviewTimeout.stop()
++    }
++    Timer {
++        id:reviewTimeout
++        interval:30000
++        onTriggered:root.discardAction("确认已超时，未执行")
++    }
++    function discardAction(reason) {
++        if (!proposal) return
++        proposal=null
++        answer=reason
++        usage="本地操作"
++        if (phase==="done") note=reason
++    }
++    function approveAction() {
++        if (!proposal || busy || locked || !opened) return
++        const pending=proposal
++        proposal=null
++        send("approve",{proposal:pending})
++    }
+     property string draft: ""
+     property string secret: ""
+     property bool overEdge: false
+@@ -148,6 +171,7 @@
+         marking = false
+     }
+     function stop() {
++        proposal=null
+         queue = ""
+         if (job.running) { stopping = true; job.signal(15) }
+         action = ""
+@@ -170,6 +194,7 @@
+     }
+     function send(cmd, args = {}) {
+         if (!opened || locked || busy) return
++        if (proposal) discardAction("已取消，未执行")
+         if (!["reset","drop"].includes(cmd)) pinned = true
+         picking = false
+         if (cmd === "capture" || cmd === "drop" || cmd === "reset") {
+@@ -192,7 +217,6 @@
+         if (queue) { job.write(queue); queue = "" }
+     }
+     function submit() {
+-        if (go && !models[modelId]) { hint="请先选择可用的 Go 模型"; return }
+         if (!draft.trim() || busy || (needKey && !secret.trim())) return
+         box = []
+         send("ask",{model:modelId,provider:go ? "go":"codex", text:draft.trim(),token:go ? secret:""})
+@@ -200,6 +224,7 @@
+     }
+     function receive(data) {
+         if (locked || !opened || stopping) return
++        const approving=action==="approve"
+         action = ""
+         hint = data.error || ""
+         if (data.needKey) { needKey=true; hint="请检查 Go 密钥或权限，保存后再发送";send("keyStatus") }
+@@ -210,8 +235,9 @@
+         if (data.keyMessage) {hint=data.keyMessage;needKey=false;secret=""}
+         if (data.image) { shot = data; hint = "预览已就绪 · 发送时附带此图" }
+         if (data.answer) {
+-            question = draft
+-            draft = ""
++            proposal=data.proposal ?? null
++            if (!approving) {question=draft;draft=""}
++            if (data.usage?.startsWith("本地操作")) hint="本地处理 · 未向模型发送文字或截图"
+             answer = data.answer
+             usage = data.usage
+             box = data.box
+@@ -278,6 +304,17 @@
+                 try {
+                     const data=JSON.parse(line)
+                     if (data.error) {root.endLive(data.error);return}
++                    if (data.local) {
++                        root.proposal=data.proposal ?? null
++                        root.question=data.question
++                        root.answer=data.answer
++                        root.usage=data.usage
++                        root.hint="已停止共享 · 本地处理"
++                        root.endLive(root.proposal ? "桌面指令 · 点查看确认" : data.answer)
++                        dismiss.interval=15000
++                        dismiss.restart()
++                        return
++                    }
+                     if (data.screen) {root.monitor=data.screen;root.liveRect=data.rect;root.selected=true}
+                     if (data.status) root.note=data.status
+                     if (data.turns) root.liveTurns=data.turns
+@@ -334,6 +371,7 @@
+         peak=seconds=0
+         readyToFinish=false
+         hotword=wake
++        discardAction("已取消，未执行")
+         phase="starting"
+         speech=""
+         note="正在启动本地识别…"
+@@ -375,7 +413,7 @@
+             speech=data.transcript.trim()
+             if (!speech) {voiceNotice("没有听清 · 未发送");return}
+             if (speech.length>512) {voiceNotice("转写超过 512 字 · 未发送");return}
+-            if (!loaded || (go && !models[modelId])) {voiceNotice("请先在面板中选择可用模型");return}
++            if (!loaded) {voiceNotice("正在加载配置，请稍后重试");return}
+             phase="sending"
+             note="等待 "+(go ? models[modelId] : "Codex")+" 回答"
+             voiceJob.write(JSON.stringify({op:"ask",provider:go?"go":"codex",model:modelId,text:speech})+"\n")
+@@ -386,9 +424,11 @@
+             answer=data.answer
+             usage=data.usage
+             box=[]
+-            hint="语音问答 · 只发送了本次转写"
++            proposal=data.proposal ?? null
++            const local=data.usage?.startsWith("本地操作")
++            hint=local ? "本地语音指令 · 未调用模型" : "语音问答 · 只发送了本次转写"
+             phase="done"
+-            note="回答已就绪"
++            note=proposal ? "桌面指令 · 点查看确认" : local ? data.answer : "回答已就绪"
+             speech=""
+             voiceJob.stdinEnabled=false
+             dismiss.interval=12000
+@@ -493,7 +533,11 @@
+                     text:root.live ? "结束" : ""
+                     subtle:!root.live
+                     Accessible.name:root.live ? "结束共享和收音" : root.hearing ? "取消录音，不发送" : "关闭"
+-                    onClicked:root.live ? root.endLive("会话已结束") : root.dismissVoice()
++                    onClicked: {
++                        root.discardAction("已取消，未执行")
++                        if (root.live) root.endLive("会话已结束")
++                        else root.dismissVoice()
++                    }
+                 }
+             }
+         }
+@@ -689,8 +733,8 @@
+                     ColumnLayout {
+                         visible:!root.shot
+                         anchors.centerIn:parent
+-                        StyledText { Layout.alignment:Qt.AlignHCenter; text:root.go ? "OpenCode Go  ·  编程与报错分析" : "可以直接提问，或框选报错区域"; font:Tokens.font.body.medium }
+-                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"语音单独发送 · 不附带截图或草稿"; color:Colours.palette.m3onSurfaceVariant }
++                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"本地桌面指令  ·  "+(root.go ? "Go 编程排错" : "Codex 看屏问答"); font:Tokens.font.body.medium }
++                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"试试「打开我的浏览器」或「桌面帮助」"; color:Colours.palette.m3onSurfaceVariant }
+                     }
+                     UI.Action {
+                         visible:!!root.shot
+@@ -715,12 +759,14 @@
+                         width:parent.width-12
+                         StyledText {
+                             text:root.question
++                            textFormat:Text.PlainText
+                             Layout.fillWidth:true
+                             color:Colours.palette.m3primary
+                             elide:Text.ElideRight
+                         }
+                         StyledText {
+                             text:root.answer
++                            textFormat:Text.PlainText
+                             Layout.fillWidth:true
+                             wrapMode:Text.Wrap
+                             font:Tokens.font.body.medium
+@@ -731,7 +777,9 @@
+                     visible:!!root.answer && !root.picking
+                     StyledText { Layout.fillWidth:true; elide:Text.ElideRight; text:root.usage; color:Colours.palette.m3onSurfaceVariant }
+                     UI.Action { visible:root.canMark; enabled:!root.busy; text:"标注"; glyph:"crop_free"; onClicked:{root.marking=true;expire.restart()} }
+-                    UI.Action { text:"朗读"; glyph:"volume_up"; enabled:!root.busy; onClicked:root.send("speak",{text:root.answer}) }
++                    UI.Action { text:"取消"; visible:!!root.proposal; onClicked:root.discardAction("已取消，未执行") }
++                    UI.Action { text:"确认执行"; active:true; visible:!!root.proposal; enabled:!root.busy; onClicked:root.approveAction() }
++                    UI.Action { text:"朗读"; visible:!root.proposal; glyph:"volume_up"; enabled:!root.busy; onClicked:root.send("speak",{text:root.answer}) }
+                 }
+                 RowLayout {
+                     visible:root.go && root.needKey
+@@ -764,7 +812,7 @@
+                     text: root.draft
+                     onTextEdited: root.draft = text
+                     Layout.fillWidth:true
+-                    placeholderText:root.go ? "描述代码或开发工具问题…" : "想问什么？"
++                    placeholderText:"输入桌面指令或提问…"
+                     enabled:!root.busy
+                     onActiveFocusChanged:if (activeFocus) root.pinned=true
+                     onAccepted:root.submit()

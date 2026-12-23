@@ -1,4 +1,8 @@
 [Default Applications]
+x-scheme-handler/http=app.zen_browser.zen.desktop
+x-scheme-handler/https=app.zen_browser.zen.desktop
+text/html=app.zen_browser.zen.desktop
+application/xhtml+xml=app.zen_browser.zen.desktop
 x-scheme-handler/clash=flclash-url-handler.desktop
 x-scheme-handler/clash-verge=clash-verge.desktop;
 application/yaml=neovide.desktop
@@ -16,6 +20,7 @@ x-scheme-handler/flclash=flclash-url-handler.desktop
 x-scheme-handler/qoder=qoder.desktop
 x-scheme-handler/qoder-app=qoder.desktop
 x-scheme-handler/qoder-cn=qoder-cn.desktop
+x-scheme-handler/codex=chatgpt.desktop
 
 [Added Associations]
 application/yaml=neovide.desktop;

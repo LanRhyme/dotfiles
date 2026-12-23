@@ -1,0 +1,239 @@
+"""Closed set of actions parsed only from the user's current utterance."""
+import json
+import re
+import subprocess
+import time
+from urllib.parse import urlencode
+
+APPS = {
+    '浏览器': ('app.zen_browser.zen', 'Zen', ('zen', 'app.zen_browser.zen')),
+    '文件管理器': ('org.gnome.Nautilus', '文件管理器', ('org.gnome.nautilus', 'nautilus')),
+    '终端': ('Alacritty', '终端', ('alacritty',)),
+    'idea': ('idea', 'IDEA', ('jetbrains-idea', 'jetbrains-idea-ce', 'idea')),
+    'vscode': ('com.microsoft.VSCode', 'VS Code', ('code', 'code-oss')),
+    'zed': ('dev.zed.Zed', 'Zed', ('dev.zed.zed', 'zed')),
+    'chatgpt': ('chatgpt', 'ChatGPT', ('chatgpt',)),
+}
+ALIASES = {'zen':'浏览器','zen浏览器':'浏览器','默认浏览器':'浏览器',
+           '网页浏览器':'浏览器','文件夹':'文件管理器','nautilus':'文件管理器',
+           'alacritty':'终端','艾迪亚':'idea','intellijidea':'idea'}
+DIGITS = '零一二三四五六七八九'
+NUMBER = r'[0-9零一二两三四五六七八九十百]{1,4}'
+
+
+class Refuse(Exception):
+    pass
+
+
+def number(s):
+    s = s.replace('两','二')
+    if s.isascii():
+        return int(s)
+    if s in ('一百', '百'):
+        return 100
+    if re.fullmatch('[一二三四五六七八九]?十[一二三四五六七八九]?', s):
+        tens, units = s.split('十')
+        return DIGITS.index(tens or '一')*10 + DIGITS.index(units or '零')
+    if all(c in DIGITS for c in s):
+        return int(''.join(str(DIGITS.index(c)) for c in s))
+    raise Refuse('没听清数值，请用数字重试')
+
+
+def parse(text):
+    raw = re.sub(r'^(?:请)?(?:麻烦你|帮我|给我|帮忙)?(?:把|将)?', '', text.strip()).strip()
+    raw = raw.rstrip('。！!，')
+    compact = re.sub(r'\s+', '', raw).lower()
+    if compact in ('桌面帮助','桌面指令','本地指令','你能做什么'):
+        return 'help', ''
+    match = re.fullmatch(r'(?:(?:打开|启动)(?:我的|默认)?(?:zen\s*)?浏览器[，,\s]*(?:然后|并且|并|再)?|用(?:zen)?浏览器)?(?:搜索|搜一下|查询网页)[：:\s]*(.+)', raw, re.I)
+    if match:
+        return 'search', match[1].strip()
+    match = re.fullmatch(r'(?:点击|点按|单击|输入文字|输入文本|输入(?!法))[：:\s]*(.+)', raw)
+    if match:
+        name = match[1].strip()
+        if raw.startswith('输入'):
+            return 'type', name
+        return 'click', name.removesuffix('按钮') or name
+    match = re.fullmatch(r'(打开|启动|切换到|切到|聚焦)(?:我的|一下)?(.+)', compact)
+    if match:
+        name = ALIASES.get(match[2], match[2])
+        if name in APPS:
+            return ('launch' if match[1] in ('打开','启动') else 'focus'), name
+    match = re.fullmatch(rf'(?:切换到|切到|转到|去)(?:第?({NUMBER})(?:个)?工作区|工作区({NUMBER}))', compact)
+    if match:
+        return 'workspace', number(match[1] or match[2])
+    if compact in ('关闭窗口','关闭当前窗口','关掉当前窗口','关闭这个窗口'):
+        return 'close', ''
+    match = re.fullmatch(rf'(?:系统|屏幕|扬声器)?(音量|亮度)(?:设置为|调到|设置到|设为|调成|调至|改成|到)?(?:百分之)?({NUMBER})%?', compact)
+    if match:
+        return ('volume' if match[1]=='音量' else 'light'), number(match[2])
+    match = re.fullmatch(r'(?:系统|屏幕)?(音量|亮度)(调高|调低|提高|降低|加|减|大|小|高|低)(?:一?点)?', compact)
+    if match:
+        return ('volume' if match[1]=='音量' else 'light'), ('+' if match[2] in ('调高','提高','加','大','高') else '-')
+    if compact in ('静音','系统静音','取消静音','解除静音'):
+        return 'mute', compact in ('静音','系统静音')
+    if compact in ('麦克风静音','静音麦克风','关闭麦克风','麦克风取消静音','取消麦克风静音','打开麦克风','麦克风解除静音'):
+        return 'mic', compact in ('麦克风静音','静音麦克风','关闭麦克风')
+    if compact in ('切换麦克风','切换到内置麦克风','切换到micyou','切换到micyou麦克风','麦克风切换到内置','麦克风切换到micyou'):
+        return 'source', '内置' if '内置' in compact else 'micyou' if 'micyou' in compact else ''
+    if re.match(r'^(打开|启动|输入|点击|切换到|删除|执行命令|发送消息|运行命令|关机|重启|支付|转账|关闭窗口)', compact):
+        raise Refuse('这条操作不在本地指令范围内，未执行或外发。输入「桌面帮助」查看示例')
+
+
+def call(*args):
+    p = subprocess.run(args, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL if args[0]=="gtk-launch" else subprocess.PIPE,
+                       stderr=subprocess.DEVNULL, text=True, timeout=5)
+    if p.returncode:
+        raise Refuse('系统未完成操作，请检查应用或设备是否可用')
+    return (p.stdout or "").strip()
+
+
+def niri(subject):
+    return json.loads(call('niri','msg','-j',subject))
+
+
+def focused():
+    w = niri('focused-window')
+    if not w or not w.get('is_focused') or not w.get('pid'):
+        raise Refuse('无法确认当前窗口，已取消')
+    return [w['id'], w['pid'], w['app_id']]
+
+
+def accessible(op, value, target):
+    import gi
+    gi.require_version('Atspi','2.0')
+    from gi.repository import Atspi as A
+    A.set_timeout(300, 600)
+    desk = A.get_desktop(0)
+    stack = []
+    for i in range(desk.get_child_count()):
+        app = desk.get_child_at_index(i)
+        if app and app.get_process_id() == target[1]:
+            stack.append(app)
+    found = []
+    deadline = time.monotonic()+3
+    count = 0
+    while stack:
+        node = stack.pop()
+        count += 1
+        if count > 1500 or time.monotonic() > deadline:
+            raise Refuse('控件过多或响应超时，已取消')
+        if not node:
+            continue
+        state = node.get_state_set()
+        role = node.get_role()
+        if role in (A.Role.FRAME,A.Role.DIALOG,A.Role.WINDOW) and not state.contains(A.StateType.ACTIVE):
+            continue
+        if state.contains(A.StateType.SHOWING) and state.contains(A.StateType.ENABLED):
+            if op == 'type' and role in (A.Role.ENTRY,A.Role.TEXT) and state.contains(A.StateType.EDITABLE) and state.contains(A.StateType.FOCUSED):
+                found.append((node,None))
+            if op == 'click' and role in (A.Role.PUSH_BUTTON,A.Role.TOGGLE_BUTTON,A.Role.CHECK_BOX) and node.get_name()==value:
+                for i in range(node.get_n_actions()):
+                    if node.get_action_name(i).lower() in ('click','press','activate','toggle'):
+                        found.append((node,i))
+                        break
+        children = node.get_child_count()
+        if children+len(stack)+count > 1500:
+            raise Refuse('控件数量超过检查上限')
+        stack.extend(node.get_child_at_index(i) for i in range(children))
+    if len(found)!=1:
+        raise Refuse('未找到唯一可操作的控件，请检查窗口焦点、按钮名称和应用无障碍支持')
+    node, index = found[0]
+    if focused()!=target:
+        raise Refuse('窗口已切换，已取消')
+    if op=='type':
+        if not node.get_state_set().contains(A.StateType.FOCUSED):
+            raise Refuse('输入焦点已改变')
+        ok = node.insert_text(node.get_caret_offset(),value,len(value.encode()))
+    else:
+        ok = node.get_name()==value and node.do_action(index)
+    if not ok:
+        raise Refuse('应用未接受操作')
+    return '已插入文字，未按回车' if op=='type' else '已激活按钮「'+value+'」'
+
+
+def execute(op, value, target):
+    if op=='help':
+        return ('打开我的浏览器、启动 IDEA、打开文件管理器、打开终端、打开 VS Code、打开 Zed、打开 ChatGPT、切换到浏览器、切到工作区 2、关闭当前窗口、音量调到 30%、亮度调到 60%、麦克风静音、切换麦克风、打开浏览器并搜索 Linux、点击保存按钮、输入文字你好')
+    if op in ('launch','focus'):
+        desktop, label, ids = APPS[value]
+        if op=='launch':
+            call('gtk-launch',desktop)
+            return '已请求启动 '+label
+        wins = [w for w in niri('windows') if (w['app_id'] or '').lower() in ids]
+        if not wins:
+            raise Refuse('没有找到已打开的 '+label+' 窗口')
+        w = max(wins,key=lambda w: (w.get('focus_timestamp') or {}).get('secs',0))
+        call('niri','msg','action','focus-window','--id',str(w['id']))
+        return '已请求切换到 '+label
+    if op=='search':
+        call('gtk-launch',APPS['浏览器'][0],'https://www.google.com/search?'+urlencode({'q':value}))
+        return '已将搜索请求交给 Zen'
+    if op=='workspace':
+        if value not in [w['idx'] for w in niri('workspaces')]:
+            raise Refuse('工作区不存在')
+        call('niri','msg','action','focus-workspace',str(value))
+        return '已切换到工作区 '+str(value)
+    if op in ('close','type','click'):
+        if focused()!=target:
+            raise Refuse('目标窗口已变化，未执行')
+        if op=='close':
+            call('niri','msg','action','close-window','--id',str(target[0]))
+            return '已请求关闭窗口'
+        return accessible(op,value,target)
+    if op in ('volume','light'):
+        if isinstance(value,int) and not (0 if op=='volume' else 5)<=value<=100:
+            raise Refuse('音量范围为 0–100，亮度范围为 5–100')
+        if op=='volume':
+            amount = '5%'+value if isinstance(value,str) else str(value)+'%'
+            call('wpctl','set-volume','-l','1','@DEFAULT_AUDIO_SINK@',amount)
+        else:
+            if isinstance(value,str):
+                now = int(call('brightnessctl','-c','backlight','get'))
+                total = int(call('brightnessctl','-c','backlight','max'))
+                value = min(100,max(5,round(now*100/total)+(5 if value=='+' else -5)))
+            call('brightnessctl','-c','backlight','set',str(value)+'%')
+        return ('音量' if op=='volume' else '亮度')+'已调整'
+    if op in ('mic','mute'):
+        call('wpctl','set-mute','@DEFAULT_AUDIO_SOURCE@' if op=='mic' else '@DEFAULT_AUDIO_SINK@','1' if value else '0')
+        return ('麦克风' if op=='mic' else '扬声器')+('已静音' if value else '已解除静音')
+    if op=='source':
+        rows = [row.split()[1] for row in call('pactl','list','short','sources').splitlines()]
+        if not value:
+            value = '内置' if call('pactl','get-default-source')=='MicYouVirtualMic' else 'micyou'
+        choices = [s for s in rows if (s=='MicYouVirtualMic' if value=='micyou' else s.startswith('alsa_input.pci-'))]
+        if len(choices)!=1:
+            raise Refuse('目标麦克风不可用或不唯一')
+        call('pactl','set-default-source',choices[0])
+        return '默认麦克风已切换到 '+value
+    raise Refuse('不支持此操作')
+
+
+def route(text, approval=None, live=False):
+    try:
+        parsed = parse(text)
+        if not parsed:
+            if approval is None:
+                return None
+            raise Refuse('无效操作')
+        op, value = parsed
+        if any(not c.isprintable() for c in text) or len(text)>200:
+            raise Refuse('本地操作只接受 200 字以内的单行指令')
+        target = focused() if op in ('type','click','close') else None
+        if approval is not None:
+            age = time.monotonic()-approval['created']
+            if not 0<=age<30 or target!=approval['target'] or text!=approval['text']:
+                raise Refuse('确认已超时或目标窗口已变化，未执行')
+        elif (live and op!='help') or op in ('type','click','close','search','source') or (op=='mic' and not value):
+            scope = ' · '+str(target[2])+' #'+str(target[0]) if target else ''
+            if op=='search':
+                scope = ' · Zen 将向 Google 提交搜索词'
+            return dict(answer='请确认「'+text+'」'+scope,box=[],usage='本地操作 · 待确认',
+                        proposal=dict(text=text,target=target,created=time.monotonic()))
+        result = execute(op,value,target)
+    except Refuse as exc:
+        result = str(exc)
+    except Exception:
+        result = '操作未完成，请检查桌面服务及权限'
+    return dict(answer=result,box=[],usage='本地操作 · 未调用模型')
