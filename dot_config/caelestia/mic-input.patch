@@ -1,0 +1,138 @@
+--- a/modules/bar/popouts/MicYou.qml
++++ b/modules/bar/popouts/MicYou.qml
+@@ -2,6 +2,7 @@
+
+ import QtQuick
+ import QtQuick.Layouts
++import Quickshell.Services.Pipewire
+ import Caelestia.Config
+ import qs.components
+ import qs.components.controls
+@@ -17,6 +18,25 @@
+         : MicQuick.pending === "mic-gain" ? MicQuick.requestedGain : info.gain ?? 0
+     implicitWidth: 310
+     implicitHeight: body.implicitHeight
++
++    readonly property var input: Audio.source
++    readonly property bool ready: !!input?.ready && !!input?.audio
++    readonly property var inputs: Audio.sources.filter(n => n?.ready && n.audio && !n.name.endsWith(".monitor"))
++    readonly property bool monitoring: shown && visible && ready && !Audio.sourceMuted
++    readonly property string inputLabel: !ready ? "暂无输入设备" : input.name === "MicYouVirtualMic"
++        ? "MicYou" : input.description || input.name
++
++    function cycleInput() {
++        if (inputs.length < 2) return
++        const index = inputs.findIndex(n => n.id === input?.id)
++        Audio.setAudioSource(inputs[(index + 1) % inputs.length])
++    }
++
++    PwNodePeakMonitor {
++        id: meter
++        enabled: card.monitoring
++        node: card.monitoring ? card.input : null
++    }
+
+     Timer {
+         interval: 3500
+@@ -113,6 +133,101 @@
+                 onClicked: MicQuick.send(card.info.ns ? "mic-ns-True" : "mic-ns-False")
+             }
+         }
++        StyledRect {
++            Layout.fillWidth: true
++            implicitHeight: inputPanel.implicitHeight + 2 * Tokens.padding.medium
++            radius: Tokens.rounding.medium
++            color: Colours.tPalette.m3surfaceContainerHigh
++
++            ColumnLayout {
++                id: inputPanel
++                anchors.centerIn: parent
++                width: parent.width - 2 * Tokens.padding.medium
++                spacing: Tokens.spacing.small
++
++                RowLayout {
++                    StyledText {
++                        Layout.fillWidth: true
++                        elide: Text.ElideRight
++                        text: "系统输入 · " + card.inputLabel
++                        font.bold: true
++                    }
++                    IconButton {
++                        id: cycle
++                        type: IconButton.Tonal
++                        icon: "swap_horiz"
++                        disabled: card.inputs.length < 2 || level.dragging
++                        Accessible.name: "切换默认麦克风"
++                        onClicked: card.cycleInput()
++                    }
++                    IconButton {
++                        id: mute
++                        icon: Audio.sourceMuted ? "mic_off" : "mic"
++                        type: Audio.sourceMuted ? IconButton.Filled : IconButton.Tonal
++                        disabled: !card.ready
++                        Accessible.name: Audio.sourceMuted ? "取消静音" : "静音"
++                        onClicked: Audio.setStreamMuted(card.input, !Audio.sourceMuted)
++                    }
++                }
++
++                RowLayout {
++                    StyledText {
++                        text: "音量"
++                        font: Tokens.font.body.small
++                    }
++                    StyledSlider {
++                        id: level
++                        property int initialId: -1
++                        Layout.fillWidth: true
++                        Layout.minimumWidth: 0
++                        Layout.preferredWidth: 1
++                        Layout.leftMargin: Tokens.spacing.small
++                        Layout.rightMargin: Tokens.spacing.small
++                        enabled: card.ready
++                        Accessible.name: "系统输入音量"
++                        value: Math.min(1, Audio.sourceVolume)
++                        interactionOnMove: false
++                        onDraggingChanged: if (dragging) initialId = card.input?.id ?? -1
++                        onInteraction: v => {
++                            if (card.ready && initialId === card.input.id)
++                                card.input.audio.volume = Math.round(v * 100) / 100
++                        }
++                    }
++                    StyledText {
++                        Layout.preferredWidth: 42
++                        horizontalAlignment: Text.AlignRight
++                        font: Tokens.font.body.small
++                        text: card.ready ? Math.round(100 * (level.dragging ? level.pos : Audio.sourceVolume)) + "%" : "—"
++                    }
++                }
++
++                RowLayout {
++                    StyledText {
++                        text: Audio.sourceMuted ? "已静音" : "电平"
++                        font: Tokens.font.body.small
++                        color: Colours.palette.m3onSurfaceVariant
++                    }
++                    StyledRect {
++                        id: track
++                        Layout.fillWidth: true
++                        implicitHeight: 7
++                        radius: height / 2
++                        color: Colours.palette.m3surfaceVariant
++                        StyledRect {
++                            height: parent.height
++                            radius: parent.radius
++                            width: parent.width * (card.monitoring ? Math.min(1, Math.sqrt(Math.max(0, meter.peak))) : 0)
++                            color: Colours.palette.m3primary
++                            Behavior on width {
++                                enabled: card.monitoring
++                                SmoothedAnimation { duration: 90; velocity: -1 }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
+         StyledText {
+             Layout.fillWidth: true
+             elide: Text.ElideRight
