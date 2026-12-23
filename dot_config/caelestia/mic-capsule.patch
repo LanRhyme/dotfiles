@@ -1,0 +1,194 @@
+--- /dev/null
++++ b/modules/bar/popouts/MicYou.qml
+@@ -0,0 +1,99 @@
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Quickshell.Io
++import Caelestia.Config
++import qs.components
++import qs.services
++
++Item {
++    id: card
++
++    required property bool shown
++    property var settings: ({})
++    property string address
++    property string state: "检查中"
++    readonly property bool usb: address === "127.0.0.1"
++    readonly property bool tailnet: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address)
++
++    implicitWidth: 290
++    implicitHeight: body.implicitHeight
++
++    FileView {
++        path: Quickshell.env("HOME") + "/.config/micyou/settings.json"
++        printErrors: false
++        watchChanges: card.shown
++        onFileChanged: reload()
++        onLoaded: {
++            try { card.settings = JSON.parse(text()) || {} }
++            catch (_) { card.settings = {} }
++        }
++        onLoadFailed: card.settings = {}
++    }
++
++    Timer {
++        interval: 2500
++        repeat: true
++        triggeredOnStart: true
++        running: card.shown
++        onTriggered: if (!sockets.running) sockets.running = true
++    }
++
++    Process {
++        id: sockets
++        command: ["ss", "-Hantp", "sport = :8554"]
++        stdout: StdioCollector { id: output }
++        onExited: code => {
++            const rows = code === 0 ? output.text.split("\n").filter(s => s.includes('"micyou')) : []
++            const connected = rows.find(s => s.startsWith("ESTAB"))
++            const listener = rows.find(s => s.startsWith("LISTEN"))
++            card.address = (connected || listener || "").trim().split(/\s+/)[3]?.replace(/:8554$/, "") ?? ""
++            card.state = code !== 0 ? "状态未知" : connected ? "控制已连接" : listener ? "等待连接" : "未监听"
++        }
++    }
++
++    ColumnLayout {
++        id: body
++        width: parent.width
++        spacing: Tokens.spacing.medium
++
++        RowLayout {
++            MaterialIcon { text: "mic"; color: Colours.palette.m3primary }
++            StyledText { text: "MicYou"; font.bold: true; Layout.fillWidth: true }
++            StyledText { text: card.state; color: Colours.palette.m3primary }
++        }
++        RowLayout {
++            MaterialIcon { text: card.usb ? "usb" : "hub" }
++            StyledText {
++                text: card.usb ? "一加平板 2 Pro · USB" : card.tailnet ? "一加 15T · Tailscale"
++                    : card.address ? "其他网络" : "暂无接收通道"
++            }
++        }
++        StyledRect {
++            Layout.fillWidth: true
++            implicitHeight: stats.implicitHeight + Tokens.padding.medium * 2
++            radius: Tokens.rounding.medium
++            color: Colours.tPalette.m3surfaceContainerHigh
++            RowLayout {
++                id: stats
++                anchors.centerIn: parent
++                width: parent.width - Tokens.padding.large * 2
++                StyledText { text: "增益" }
++                StyledText {
++                    Layout.fillWidth: true
++                    color: Colours.palette.m3primary
++                    text: Number.isFinite(card.settings.gain)
++                        ? (card.settings.gain > 0 ? "+" : "") + card.settings.gain + " dB" : "—"
++                }
++                StyledText { text: "降噪" }
++                StyledText {
++                    Layout.maximumWidth: 100
++                    elide: Text.ElideRight
++                    color: Colours.palette.m3primary
++                    text: card.settings.nsEnabled === undefined ? "—" : card.settings.nsEnabled
++                        ? (card.settings.nsType || "开启") : "关闭"
++                }
++            }
++        }
++    }
++}
+--- a/modules/bar/popouts/Content.qml
++++ b/modules/bar/popouts/Content.qml
+@@ -116,6 +116,13 @@
+         }
+
+         Popout {
++            name: "micyou"
++            sourceComponent: MicYou {
++                shown: root.popouts.hasCurrent && root.popouts.currentName === "micyou"
++            }
++        }
++
++        Popout {
+             name: "kblayout"
+             sourceComponent: KbLayout {}
+         }
+--- a/modules/bar/components/StatusIcons.qml
++++ b/modules/bar/components/StatusIcons.qml
+@@ -12,6 +12,7 @@
+ StyledRect {
+     id: root
+
++    signal micRequested()
+     signal imeMenuRequested(Item anchorItem)
+     property color colour: Colours.palette.m3secondary
+     readonly property alias items: iconColumn
+@@ -57,6 +58,25 @@
+         anchors.bottomMargin: Tokens.padding.medium
+
+         spacing: 0
++
++        MouseArea {
++            objectName: "micYouButton"
++            readonly property string name: "micyou"
++            Layout.fillWidth: true
++            Layout.bottomMargin: root.spacing
++            implicitHeight: Math.max(micIcon.implicitHeight, 22)
++            cursorShape: Qt.PointingHandCursor
++            Accessible.name: "MicYou"
++            onClicked: root.micRequested()
++
++            MaterialIcon {
++                id: micIcon
++                anchors.centerIn: parent
++                text: "mic"
++                color: root.colour
++                fontStyle: Tokens.font.icon.medium
++            }
++        }
+
+         Repeater {
+             model: ScriptModel {
+--- a/modules/bar/Bar.qml
++++ b/modules/bar/Bar.qml
+@@ -8,6 +8,7 @@
+ import Caelestia.Config
+ import qs.components
+ import qs.services
++import qs.modules.nexus as Nexus
+ import qs.modules.bar.popouts as BarPopouts
+
+ ColumnLayout {
+@@ -62,16 +63,12 @@
+         if (id === "statusIcons") {
+             const items = (ch.item as StatusIcons).items;
+             const icon = items.childAt(items.width / 2, mapToItem(items, 0, y).y);
+-            if (icon?.name === "ime" || (!icon && popouts.currentName==="traymenu-ime")) {
+-                if (popouts.currentName!=="traymenu-ime") popouts.hasCurrent=false
+-                return
+-            }
+-            if (!Config.bar.popouts.statusIcons) {
++            if (!Config.bar.popouts.statusIcons || (icon?.name === "ime" && !InputStatus.menuItem)) {
+                 popouts.hasCurrent=false
+                 return
+             }
+             if (icon) {
+-                popouts.currentName = icon.name;
++                popouts.currentName = icon.name === "ime" ? "traymenu-ime" : icon.name;
+                 popouts.currentCenter = Qt.binding(() => icon.mapToItem(root, 0, icon.implicitHeight / 2).y);
+                 popouts.hasCurrent = true;
+             }
+@@ -208,6 +205,10 @@
+                 delegate: EntryWrapper {
+                     StatusIcons {
+                         objectName: "taskbarStatusIcons"
++                        onMicRequested: {
++                            root.popouts.close()
++                            Nexus.WindowFactory.create(null, {initialPage: "micyou"})
++                        }
+                         onImeMenuRequested: anchorItem => {
+                             const panel=root.popouts
+                             if (panel.hasCurrent && panel.currentName==="traymenu-ime") {
