@@ -171,6 +171,11 @@ def render(ctx):
         [action('关闭' if ns else '开启','mic-ns-'+str(ns),lambda:change('nsEnabled','false' if ns else 'true'),prompt)],symbol='noise_control_off')
     row('麦克风增益','',[action('应用','mic-gain',lambda:change('gain',''),prompt)],
         slider=dict(lo=-50,hi=50,num=round(cfg.get('gain',0)),unit=' dB',factor=1))
+    if sys.argv[2:]==['capsule']:
+        row('快捷控制',mic=dict(active=active,gui=gui,label=label,usb=bool(ready and wired),
+            phone=bool(ready and not wired),forced=forced,tailnet=bool(addr),
+            gain=round(cfg.get('gain',0)),ns=ns,algorithm=str(cfg.get('nsType') or '默认')))
+        return
     row('虚拟麦克风','PipeWire · '+('已就绪' if 'virtual sink: true' in read(CLI,'mics') else '未就绪'),[jump('音频','audio')],symbol='settings_voice')
 if __name__=='__main__':
     if sys.argv[1:]==['serve']:

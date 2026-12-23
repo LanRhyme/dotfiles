@@ -1,0 +1,266 @@
+--- /dev/null
++++ b/services/MicQuick.qml
+@@ -0,0 +1,71 @@
++pragma Singleton
++
++import QtQuick
++import Quickshell
++import Quickshell.Io
++
++// The request survives a popout closing or switching to a different icon.
++Singleton {
++    id: root
++    property var info: ({})
++    property string message
++    property bool failed: false
++    property string pending
++    property int requestedGain
++    readonly property bool busy: pending !== ""
++    readonly property bool available: info.active !== undefined && !info.gui && !busy
++
++    function send(key = "", value = "") {
++        if (busy || (key && !available)) return
++        if (job.running) {
++            if (key) queued = {key, value}
++            return
++        }
++        if (key) {
++            pending = key
++            requestedGain = Number(value)
++            failed = false
++            message = ""
++        }
++        job.payload = JSON.stringify({key, value: String(value)})
++        job.stdinEnabled = true
++        job.running = true
++    }
++
++    property var queued: null
++    Process {
++        id: job
++        property string payload
++        command: ["/usr/bin/python", "-B", Quickshell.env("HOME") + "/.config/caelestia/control-center.py", "micyou", "capsule"]
++        onStarted: {
++            write(payload + "\n")
++            stdinEnabled = false
++        }
++        stdout: StdioCollector { id: output }
++        onExited: code => {
++            let result = {}
++            try { result = JSON.parse(output.text) } catch (_) {}
++            const state = result.rows?.find(row => row.mic)?.mic
++            root.info = state ?? {}
++            if (!state || code !== 0) {
++                root.failed = true
++                root.message = result.error || "读取失败，正在重试"
++                clear.restart()
++            } else if (root.busy) {
++                root.message = root.pending === "mic-wireless" && state.phone ? "已切换到手机"
++                    : root.pending === "mic-auto-usb" && !state.usb ? "已恢复优先，等待平板 USB"
++                    : result.message || "已应用"
++                clear.restart()
++            }
++            root.pending = ""
++            const next = root.queued
++            root.queued = null
++            if (next && state) Qt.callLater(() => root.send(next.key, next.value))
++        }
++    }
++    Timer {
++        id: clear
++        interval: 4000
++        onTriggered: { root.message = ""; root.failed = false }
++    }
++}
+--- a/modules/bar/popouts/MicYou.qml
++++ b/modules/bar/popouts/MicYou.qml
+@@ -1,55 +1,29 @@
++pragma ComponentBehavior: Bound
++
+ import QtQuick
+ import QtQuick.Layouts
+-import Quickshell
+-import Quickshell.Io
+ import Caelestia.Config
+ import qs.components
++import qs.components.controls
+ import qs.services
+
+ Item {
+     id: card
+
+     required property bool shown
+-    property var settings: ({})
+-    property string address
+-    property string state: "检查中"
+-    readonly property bool usb: address === "127.0.0.1"
+-    readonly property bool tailnet: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address)
+-
+-    implicitWidth: 290
++    readonly property var info: MicQuick.info
++    readonly property bool usable: MicQuick.available && !gain.dragging
++    readonly property int db: gain.dragging ? Math.round(gain.pos * 100) - 50
++        : MicQuick.pending === "mic-gain" ? MicQuick.requestedGain : info.gain ?? 0
++    implicitWidth: 310
+     implicitHeight: body.implicitHeight
+
+-    FileView {
+-        path: Quickshell.env("HOME") + "/.config/micyou/settings.json"
+-        printErrors: false
+-        watchChanges: card.shown
+-        onFileChanged: reload()
+-        onLoaded: {
+-            try { card.settings = JSON.parse(text()) || {} }
+-            catch (_) { card.settings = {} }
+-        }
+-        onLoadFailed: card.settings = {}
+-    }
+-
+     Timer {
+-        interval: 2500
++        interval: 3500
+         repeat: true
+         triggeredOnStart: true
+         running: card.shown
+-        onTriggered: if (!sockets.running) sockets.running = true
+-    }
+-
+-    Process {
+-        id: sockets
+-        command: ["ss", "-Hantp", "sport = :8554"]
+-        stdout: StdioCollector { id: output }
+-        onExited: code => {
+-            const rows = code === 0 ? output.text.split("\n").filter(s => s.includes('"micyou')) : []
+-            const connected = rows.find(s => s.startsWith("ESTAB"))
+-            const listener = rows.find(s => s.startsWith("LISTEN"))
+-            card.address = (connected || listener || "").trim().split(/\s+/)[3]?.replace(/:8554$/, "") ?? ""
+-            card.state = code !== 0 ? "状态未知" : connected ? "控制已连接" : listener ? "等待连接" : "未监听"
+-        }
++        onTriggered: if (!gain.dragging) MicQuick.send()
+     }
+
+     ColumnLayout {
+@@ -60,40 +34,95 @@
+         RowLayout {
+             MaterialIcon { text: "mic"; color: Colours.palette.m3primary }
+             StyledText { text: "MicYou"; font.bold: true; Layout.fillWidth: true }
+-            StyledText { text: card.state; color: Colours.palette.m3primary }
++            StyledText {
++                text: MicQuick.busy ? "应用中…" : card.info.label ?? "检查中"
++                color: Colours.palette.m3primary
++            }
++            StyledSwitch {
++                id: power
++                Accessible.name: "接收音频"
++                disabled: !card.usable
++                checked: !!card.info.active
++                onClicked: MicQuick.send(card.info.active ? "mic-stop" : "mic-start")
++            }
++        }
++
++        RowLayout {
++            TextButton {
++                id: tablet
++                Layout.fillWidth: true
++                Layout.preferredWidth: 1
++                text: "平板 USB"
++                checked: !!card.info.usb
++                type: checked ? TextButton.Filled : TextButton.Tonal
++                disabledColour: checked ? Colours.palette.m3primary : Qt.alpha(Colours.palette.m3onSurface, 0.08)
++                disabledOnColour: checked ? Colours.palette.m3onPrimary : Colours.palette.m3onSurfaceVariant
++                disabled: !card.usable || !card.info.forced
++                onClicked: MicQuick.send("mic-auto-usb")
++            }
++            TextButton {
++                id: phone
++                Layout.fillWidth: true
++                Layout.preferredWidth: 1
++                text: "手机 Tailscale"
++                checked: !!card.info.phone
++                type: checked ? TextButton.Filled : TextButton.Tonal
++                disabledColour: checked ? Colours.palette.m3primary : Qt.alpha(Colours.palette.m3onSurface, 0.08)
++                disabledOnColour: checked ? Colours.palette.m3onPrimary : Colours.palette.m3onSurfaceVariant
++                disabled: !card.usable || !card.info.usb || !card.info.tailnet
++                onClicked: MicQuick.send("mic-wireless")
++            }
++        }
++
++        RowLayout {
++            MaterialIcon { text: "tune" }
++            StyledText { text: "增益"; Layout.fillWidth: true }
++            StyledText {
++                color: Colours.palette.m3primary
++                text: card.info.gain === undefined ? "—" : (card.db > 0 ? "+" : "") + card.db + " dB"
++            }
++        }
++        StyledSlider {
++            id: gain
++            Layout.fillWidth: true
++            Layout.topMargin: Tokens.spacing.small
++            Layout.bottomMargin: Tokens.spacing.small
++            Accessible.name: "麦克风增益"
++            enabled: MicQuick.available
++            interactionOnMove: false
++            value: ((MicQuick.pending === "mic-gain" ? MicQuick.requestedGain : card.info.gain ?? 0) + 50) / 100
++            onInteraction: v => {
++                const target = Math.round(v * 100) - 50
++                if (target !== card.info.gain) MicQuick.send("mic-gain", target)
++            }
+         }
+         RowLayout {
+-            MaterialIcon { text: card.usb ? "usb" : "hub" }
++            MaterialIcon { text: "noise_control_off" }
++            StyledText { text: "降噪"; Layout.fillWidth: true }
+             StyledText {
+-                text: card.usb ? "一加平板 2 Pro · USB" : card.tailnet ? "一加 15T · Tailscale"
+-                    : card.address ? "其他网络" : "暂无接收通道"
++                Layout.maximumWidth: 145
++                elide: Text.ElideRight
++                color: Colours.palette.m3primary
++                text: card.info.algorithm ?? "—"
++            }
++            StyledSwitch {
++                id: noise
++                Accessible.name: "降噪"
++                disabled: !card.usable
++                checked: !!card.info.ns
++                onClicked: MicQuick.send(card.info.ns ? "mic-ns-True" : "mic-ns-False")
+             }
+         }
+-        StyledRect {
++        StyledText {
+             Layout.fillWidth: true
+-            implicitHeight: stats.implicitHeight + Tokens.padding.medium * 2
+-            radius: Tokens.rounding.medium
+-            color: Colours.tPalette.m3surfaceContainerHigh
+-            RowLayout {
+-                id: stats
+-                anchors.centerIn: parent
+-                width: parent.width - Tokens.padding.large * 2
+-                StyledText { text: "增益" }
+-                StyledText {
+-                    Layout.fillWidth: true
+-                    color: Colours.palette.m3primary
+-                    text: Number.isFinite(card.settings.gain)
+-                        ? (card.settings.gain > 0 ? "+" : "") + card.settings.gain + " dB" : "—"
+-                }
+-                StyledText { text: "降噪" }
+-                StyledText {
+-                    Layout.maximumWidth: 100
+-                    elide: Text.ElideRight
+-                    color: Colours.palette.m3primary
+-                    text: card.settings.nsEnabled === undefined ? "—" : card.settings.nsEnabled
+-                        ? (card.settings.nsType || "开启") : "关闭"
+-                }
+-            }
++            elide: Text.ElideRight
++            font: Tokens.font.body.small
++            color: MicQuick.failed ? Colours.palette.m3error : Colours.palette.m3onSurfaceVariant
++            text: MicQuick.busy ? "正在应用，请稍候…" : MicQuick.message
++                || (card.info.gui ? "请先退出 MicYou 图形版"
++                : card.info.forced ? "临时使用手机 · 点平板恢复 USB 优先"
++                : card.info.usb ? "平板 USB 优先 · 拔线自动切回手机"
++                : "平板插线优先 · 手机通过 Tailscale 连接")
+         }
+     }
+ }
