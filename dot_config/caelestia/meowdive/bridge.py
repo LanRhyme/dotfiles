@@ -65,7 +65,40 @@ def capture(path):
     im.save(path,'PNG')
     return dict(image=path.as_uri(),screen=name,x=x-p['x'],y=y-p['y'],w=w,h=h)
 
+CUSTOM = HOME/'.local/state/caelestia/meowdive-go-keyring'
+ATTR = ['application','meowdive','provider','opencode-go']
+
+def vault(op, value=None):
+    args = ['/usr/bin/secret-tool', op]
+    if op == 'store':
+        args += ['--label=MeowDive · OpenCode Go']
+    try:
+        return run(args+ATTR, value, timeout=25).decode().strip()
+    except (Problem, OSError, sp.TimeoutExpired, UnicodeError):
+        raise Problem('钥匙串操作失败，请检查是否已解锁') from None
+
+def change_key(op, value):
+    if op == 'saveKey':
+        token = value.strip()
+        if not re.fullmatch(r'[!-~]{1,512}', token):
+            raise Problem('请仅填写有效的 Go 密钥，不带空格或 Bearer 前缀')
+        CUSTOM.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        vault('store', token.encode())
+        CUSTOM.touch(mode=0o600)
+        if vault('lookup') != token:
+            raise Problem('钥匙串回读不一致，请重新保存')
+        return '已保存到系统钥匙串 · 尚未联网验证'
+    if CUSTOM.exists():
+        vault('clear')
+        CUSTOM.unlink(missing_ok=True)
+    return '已恢复使用 OpenCode 的 Go 凭据'
+
 def key():
+    if CUSTOM.exists():
+        token = vault('lookup')
+        if not token:
+            raise Problem('未读取到独立密钥，请重新保存')
+        return token
     try:
         auth=json.loads((HOME/'.local/share/opencode/auth.json').read_text()).get('opencode-go',{})
         return auth.get('key','') if auth.get('type')=='api' else ''
@@ -243,6 +276,14 @@ def serve(folder):
                     history.clear()
                     ephemeral=''
                     session=uuid.uuid4().hex
+            elif op=='keyStatus':
+                emit(customKey=CUSTOM.exists())
+            elif op in ('saveKey','restoreKey'):
+                ephemeral=''
+                history.clear()
+                session=uuid.uuid4().hex
+                message=change_key(op,req.pop('token',''))
+                emit(keyMessage=message,customKey=CUSTOM.exists())
             elif op=='ask':
                 who=req['provider']
                 if who!=provider:
@@ -253,7 +294,7 @@ def serve(folder):
                 if not question: raise Problem('请先输入问题')
                 prompt=json.dumps(dict(history=history[-3:],question=question),ensure_ascii=False)
                 if who=='go':
-                    ephemeral=req.get('token','').strip() or ephemeral
+                    ephemeral=req.get('token','').strip()
                     token=ephemeral or key()
                     if not token:
                         emit(needKey=True)

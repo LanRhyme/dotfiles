@@ -1,0 +1,132 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -103,6 +103,19 @@
+     }
+     property bool picking: false
+     property bool needKey: false
++    property bool customKey: false
++    function toggleKey() {
++        if (!go || busy) return
++        secret=hint=""
++        needKey=!needKey
++        if (needKey) send("keyStatus")
++    }
++    function updateKey(restore) {
++        if (!go || !opened || locked || busy || !needKey) return
++        if (!restore && !secret.trim()) return
++        send(restore ? "restoreKey" : "saveKey",restore ? {} : {token:secret.trim()})
++        secret=""
++    }
+     property string action: ""
+     property string hint: ""
+     property string answer: ""
+@@ -189,7 +202,12 @@
+         if (locked || !opened || stopping) return
+         action = ""
+         hint = data.error || ""
+-        if (data.needKey) { needKey = true; hint = "检查 Go 密钥或权限 · 手填密钥仅本次使用" }
++        if (data.needKey) { needKey=true; hint="请检查 Go 密钥或权限，保存后再发送";send("keyStatus") }
++        if (data.customKey !== undefined) {
++            customKey=data.customKey
++            hint=customKey ? "使用独立密钥 · 恢复原凭据将删除独立密钥" : "当前使用 OpenCode 凭据 · 保存后仅 MeowDive 使用新密钥"
++        }
++        if (data.keyMessage) {hint=data.keyMessage;needKey=false;secret=""}
+         if (data.image) { shot = data; hint = "预览已就绪 · 发送时附带此图" }
+         if (data.answer) {
+             question = draft
+@@ -220,7 +238,7 @@
+     property bool selected: false
+     property var liveRect: null
+     function startLive() {
+-        if (!opened || !loaded || busy || locked || working || liveJob.running || voiceJob.running) return
++        if (needKey || !opened || !loaded || busy || locked || working || liveJob.running || voiceJob.running) return
+         if (!Audio.source?.ready || Audio.sourceMuted) {hint="请先检查麦克风或解除静音";return}
+         if (go && !models[modelId]) {hint="请先选择可用的视觉模型";return}
+         dismiss.stop()
+@@ -251,7 +269,7 @@
+         command:["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/meowdive/live.py"]
+         onStarted: {
+             if (!root.live || root.locked) {liveJob.signal(15);return}
+-            liveJob.write(JSON.stringify({provider:root.go?"go":"codex",model:root.modelId,token:root.go?root.secret:""})+"\n")
++            liveJob.write(JSON.stringify({provider:root.go?"go":"codex",model:root.modelId,token:""})+"\n")
+             root.secret=""
+         }
+         stdout: SplitParser {
+@@ -299,7 +317,7 @@
+         dismiss.restart()
+     }
+     function beginVoice(wake) {
+-        if (locked || working || busy || marking || voiceJob.running) return
++        if (needKey || locked || working || busy || marking || voiceJob.running) return
+         const screen = Quickshell.screens.find(s=>s.name===(opened ? monitor : Hypr.focusedMonitor?.name)) ?? Quickshell.screens[0]
+         if (!screen || ShellState.componentsFor(screen)?.rootWindow?.hasFullscreen) return
+         const state=ShellState.forScreen(screen)
+@@ -572,6 +590,11 @@
+                 }
+                 RowLayout {
+                     visible: root.go
++                    UI.Action {
++                        glyph:"key"; text:"密钥"; active:root.needKey
++                        enabled:!root.busy
++                        onClicked:root.toggleKey()
++                    }
+                     StyledText { text:"视觉模型"; color:Colours.palette.m3onSurfaceVariant; Layout.fillWidth:true }
+                     UI.Action {
+                         enabled: !root.busy
+@@ -710,15 +733,31 @@
+                     UI.Action { visible:root.canMark; enabled:!root.busy; text:"标注"; glyph:"crop_free"; onClicked:{root.marking=true;expire.restart()} }
+                     UI.Action { text:"朗读"; glyph:"volume_up"; enabled:!root.busy; onClicked:root.send("speak",{text:root.answer}) }
+                 }
+-                UI.Field {
+-                    id: token
+-                    text: root.secret
+-                    onTextEdited: root.secret = text
+-                    visible:root.needKey
++                RowLayout {
++                    visible:root.go && root.needKey
+                     Layout.fillWidth:true
+-                    echoMode:TextInput.Password
+-                    placeholderText:"OpenCode Go API Key · 仅本次会话"
+-                    enabled:!root.busy
++                    UI.Field {
++                        id:token
++                        text:root.secret
++                        onTextEdited:root.secret=text
++                        Layout.fillWidth:true
++                        Layout.minimumWidth:100
++                        echoMode:TextInput.Password
++                        inputMethodHints:Qt.ImhHiddenText | Qt.ImhNoPredictiveText | Qt.ImhSensitiveData
++                        placeholderText:"填写新的 Go API Key"
++                        enabled:!root.busy
++                        onAccepted:root.updateKey(false)
++                    }
++                    UI.Action {
++                        text:"保存"; active:true
++                        enabled:!root.busy && !!root.secret.trim()
++                        onClicked:root.updateKey(false)
++                    }
++                    UI.Action {
++                        text:"恢复原凭据"; visible:root.customKey
++                        enabled:!root.busy
++                        onClicked:root.updateKey(true)
++                    }
+                 }
+                 UI.Field {
+                     id: ask
+@@ -732,12 +771,12 @@
+                     Keys.onEscapePressed:root.close()
+                 }
+                 RowLayout {
+-                    UI.Action { text:"说话"; glyph:"mic"; enabled:!root.busy; onClicked:root.beginVoice(false) }
+-                    UI.Action { text:"实时会话"; glyph:"screen_share"; enabled:root.loaded && !root.busy; onClicked:root.startLive() }
+-                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:!root.busy; onClicked:root.beginVoice(true) }
++                    UI.Action { text:"说话"; glyph:"mic"; enabled:!root.needKey && !root.busy; onClicked:root.beginVoice(false) }
++                    UI.Action { text:"实时会话"; glyph:"screen_share"; enabled:!root.needKey && root.loaded && !root.busy; onClicked:root.startLive() }
++                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:!root.needKey && !root.busy; onClicked:root.beginVoice(true) }
+                     Item { Layout.fillWidth:true }
+                     UI.Action {
+-                        text:root.busy ? "停止" : "发送"
++                        text:root.busy ? "停止" : root.needKey ? "仅本次发送" : "发送"
+                         glyph:root.busy ? "stop" : "arrow_upward"
+                         active:true
+                         enabled:!root.stopping && (root.busy || (!!ask.text.trim() && (!root.needKey || !!token.text.trim())))
