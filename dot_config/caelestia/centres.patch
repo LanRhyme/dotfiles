@@ -851,3 +851,41 @@
 
                          label.horizontalAlignment: Text.AlignHCenter
                          label.anchors.left: left
+--- a/services/Time.qml
++++ b/services/Time.qml
+@@ -5,11 +5,15 @@
+ import Caelestia.I18n
+
+ Singleton {
++    id: root
++
+     property alias enabled: clock.enabled
+-    readonly property date date: clock.date
+-    readonly property int hours: clock.hours
+-    readonly property int minutes: clock.minutes
+-    readonly property int seconds: clock.seconds
++    // Keep the last tick available while SystemClock is torn down on reload.
++    property date lastTick: new Date()
++    readonly property date date: lastTick
++    readonly property int hours: date.getHours()
++    readonly property int minutes: date.getMinutes()
++    readonly property int seconds: date.getSeconds()
+
+     readonly property string timeStr: format(Units.twelveHourClock ? "hh:mm:A" : "hh:mm")
+     readonly property list<string> timeComponents: timeStr.split(":")
+@@ -18,12 +22,14 @@
+     readonly property string amPmStr: timeComponents[2] ?? ""
+
+     function format(fmt: string): string {
+-        return Tr.formatDateTime(clock.date, fmt);
++        return Tr.formatDateTime(date, fmt) ?? "";
+     }
+
+     SystemClock {
+         id: clock
+
+         precision: SystemClock.Seconds
++        Component.onCompleted: root.lastTick = clock.date
++        onDateChanged: root.lastTick = clock.date
+     }
+ }
