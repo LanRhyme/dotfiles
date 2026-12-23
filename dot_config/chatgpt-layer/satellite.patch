@@ -55,7 +55,7 @@ index 664c909..95b5aa9 100644
  push_events!(XdgToplevel);
  push_events!(XdgPopup);
 diff --git a/src/server/dispatch.rs b/src/server/dispatch.rs
-index 3815022..c4dd086 100644
+index 3815022..860fa5c 100644
 --- a/src/server/dispatch.rs
 +++ b/src/server/dispatch.rs
 @@ -93,7 +93,8 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
@@ -68,7 +68,33 @@ index 3815022..c4dd086 100644
          let client = data.get::<&client::wl_surface::WlSurface>().unwrap();
  
          let mut cmd = CommandBuffer::new();
-@@ -171,7 +172,9 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+@@ -103,6 +104,15 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+                 if buffer.is_none() {
+                     trace!("xwayland attached null buffer to {client:?}");
+                 }
++                if matches!(role.as_deref(), Some(SurfaceRole::Overlay(..))) {
++                    let size = buffer
++                        .as_ref()
++                        .and_then(|b| b.data::<Entity>())
++                        .and_then(|id| state.world.get::<&BufferSize>(*id).ok().map(|s| *s));
++                    if let Some(mut w) = data.get::<&mut WindowData>() {
++                        w.frames.attached = size;
++                    }
++                }
+                 let buffer = buffer.as_ref().map(|b| {
+                     let entity: Entity = b.data().copied().unwrap();
+                     state
+@@ -138,6 +148,9 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
+             }
+             Request::<WlSurface>::Commit => {
+                 if configured {
++                    if let Some(SurfaceRole::Overlay(layer, true)) = role.as_deref() {
++                        state.prepare_overlay_frame(*entity, layer);
++                    }
+                     client.commit();
+                 }
+             }
+@@ -171,7 +184,9 @@ impl<S: X11Selection> Dispatch<WlSurface, Entity> for InnerServerState<S> {
              }
              Request::<WlSurface>::SetInputRegion { region } => {
                  let region = region.as_ref().map(|r| r.data().unwrap());
@@ -79,7 +105,18 @@ index 3815022..c4dd086 100644
              }
              other => warn!("unhandled surface request: {other:?}"),
          }
-@@ -537,7 +540,10 @@ impl<S: X11Selection>
+@@ -303,7 +318,9 @@ impl<S: X11Selection> Dispatch<WlShmPool, client::wl_shm_pool::WlShmPool> for In
+                     entity,
+                 );
+                 let server = data_init.init(id, entity);
+-                state.world.spawn_at(entity, (client, server));
++                state
++                    .world
++                    .spawn_at(entity, (client, server, BufferSize(width, height)));
+             }
+             Request::<WlShmPool>::Resize { size } => {
+                 c_pool.resize(size);
+@@ -537,7 +554,10 @@ impl<S: X11Selection>
                      client.get_relative_pointer(&client_pointer, &state.qh, entity)
                  };
                  let server = data_init.init(id, entity);
@@ -91,8 +128,70 @@ index 3815022..c4dd086 100644
              }
              _ => warn!("unhandled relative pointer request: {request:?}"),
          }
+@@ -634,7 +654,9 @@ impl<S: X11Selection>
+                     entity,
+                 );
+                 let server = data_init.init(buffer_id, entity);
+-                state.world.spawn_at(entity, (client, server));
++                state
++                    .world
++                    .spawn_at(entity, (client, server, BufferSize(width, height)));
+             }
+             Add {
+                 fd,
+@@ -728,7 +750,7 @@ impl<S: X11Selection> Dispatch<WlDrmServer, Entity> for InnerServerState<S> {
+             &QueueHandle<MyWorld>,
+         ) -> client::wl_buffer::WlBuffer;
+ 
+-        let mut bufs: Option<(Box<DrmFn>, wayland_server::New<WlBuffer>)> = None;
++        let mut bufs: Option<(Box<DrmFn>, wayland_server::New<WlBuffer>, BufferSize)> = None;
+         match request {
+             CreateBuffer {
+                 id,
+@@ -743,6 +765,7 @@ impl<S: X11Selection> Dispatch<WlDrmServer, Entity> for InnerServerState<S> {
+                         drm.create_buffer(name, width, height, stride, format, qh, key)
+                     }),
+                     id,
++                    BufferSize(width, height),
+                 ));
+             }
+             CreatePlanarBuffer {
+@@ -766,6 +789,7 @@ impl<S: X11Selection> Dispatch<WlDrmServer, Entity> for InnerServerState<S> {
+                         )
+                     }),
+                     id,
++                    BufferSize(width, height),
+                 ));
+             }
+             CreatePrimeBuffer {
+@@ -799,6 +823,7 @@ impl<S: X11Selection> Dispatch<WlDrmServer, Entity> for InnerServerState<S> {
+                         )
+                     }),
+                     id,
++                    BufferSize(width, height),
+                 ));
+             }
+             Authenticate { id } => {
+@@ -811,7 +836,7 @@ impl<S: X11Selection> Dispatch<WlDrmServer, Entity> for InnerServerState<S> {
+             _ => unreachable!(),
+         }
+ 
+-        if let Some((buf_create, id)) = bufs {
++        if let Some((buf_create, id, size)) = bufs {
+             let new_entity = state.world.reserve_entity();
+             let client = {
+                 let drm_client = state
+@@ -821,7 +846,7 @@ impl<S: X11Selection> Dispatch<WlDrmServer, Entity> for InnerServerState<S> {
+                 buf_create(&drm_client, new_entity, &state.qh)
+             };
+             let server = data_init.init(id, new_entity);
+-            state.world.spawn_at(new_entity, (client, server));
++            state.world.spawn_at(new_entity, (client, server, size));
+         }
+     }
+ }
 diff --git a/src/server/event.rs b/src/server/event.rs
-index acf51d9..c238c45 100644
+index acf51d9..f5fc464 100644
 --- a/src/server/event.rs
 +++ b/src/server/event.rs
 @@ -61,6 +61,7 @@ pub(super) struct SurfaceBundle {
@@ -114,7 +213,7 @@ index acf51d9..c238c45 100644
  impl_from!(xdg_surface::Event, XdgSurface);
  impl_from!(xdg_toplevel::Event, Toplevel);
  impl_from!(xdg_popup::Event, Popup);
-@@ -87,6 +92,21 @@ impl_from!(zxdg_toplevel_decoration_v1::Event, DecorationEvent);
+@@ -87,6 +92,25 @@ impl_from!(zxdg_toplevel_decoration_v1::Event, DecorationEvent);
  impl Event for SurfaceEvents {
      fn handle<C: XConnection>(self, target: Entity, state: &mut ServerState<C>) {
          match self {
@@ -128,7 +227,11 @@ index acf51d9..c238c45 100644
 +                };
 +                if let Event::Configure { serial, .. } = event {
 +                    layer.ack_configure(serial);
++                    if *ready {
++                        return;
++                    }
 +                    *ready = true;
++                    state.prepare_overlay_frame(target, layer);
 +                    drop(role);
 +                    Self::finish_overlay(target, state);
 +                }
@@ -136,7 +239,7 @@ index acf51d9..c238c45 100644
              SurfaceEvents::WlSurface(event) => Self::surface_event(event, target, state),
              SurfaceEvents::XdgSurface(event) => Self::xdg_event(event, target, state),
              SurfaceEvents::Toplevel(event) => Self::toplevel_event(event, target, state),
-@@ -345,6 +365,9 @@ impl SurfaceEvents {
+@@ -345,6 +369,9 @@ impl SurfaceEvents {
              update_surface_viewport(&state.world, state.world.query_one(target).unwrap());
          }
  
@@ -146,7 +249,23 @@ index acf51d9..c238c45 100644
          let (surface, attach, callback) = state
              .world
              .query_one_mut::<(
-@@ -553,6 +576,71 @@ impl Event for client::wl_seat::Event {
+@@ -481,7 +508,14 @@ pub(super) fn update_surface_viewport(
+     )>,
+ ) {
+     let (window_data, viewport, scale_factor, mut role, surface) = surface_query.get().unwrap();
+-    let dims = &window_data.attrs.dims;
++    let dims = if matches!(role.as_deref(), Some(SurfaceRole::Overlay(..))) {
++        let Some(ref shown) = window_data.frames.shown else {
++            return;
++        };
++        shown
++    } else {
++        &window_data.attrs.dims
++    };
+     let size_hints = &window_data.attrs.size_hints;
+ 
+     let width = (dims.width as f64 / scale_factor.0).ceil() as i32;
+@@ -553,6 +587,71 @@ impl Event for client::wl_seat::Event {
  }
  
  struct PendingEnter(client::wl_pointer::Event);
@@ -218,7 +337,7 @@ index acf51d9..c238c45 100644
  enum CurrentSurface {
      Xwayland(Entity),
      Decoration(Entity),
-@@ -652,6 +740,24 @@ impl Event for client::wl_pointer::Event {
+@@ -652,6 +751,24 @@ impl Event for client::wl_pointer::Event {
                  let server = state.world.get::<&WlPointer>(target).unwrap();
                  cmd.insert(target, (*scale,));
  
@@ -243,7 +362,7 @@ index acf51d9..c238c45 100644
                  let surface_is_popup = matches!(role, SurfaceRole::Popup(_));
                  let mut do_enter = || {
                      debug!("pointer entering {} ({serial} {})", surface.id(), scale.0);
-@@ -691,6 +797,7 @@ impl Event for client::wl_pointer::Event {
+@@ -691,6 +808,7 @@ impl Event for client::wl_pointer::Event {
                  cmd.run_on(&mut state.world);
              }
              Self::Leave { serial, surface } => {
@@ -251,7 +370,7 @@ index acf51d9..c238c45 100644
                  let _ = state.world.remove_one::<PendingEnter>(target);
                  if !surface.is_alive() {
                      return;
-@@ -735,6 +842,22 @@ impl Event for client::wl_pointer::Event {
+@@ -735,6 +853,22 @@ impl Event for client::wl_pointer::Event {
                          return;
                      }
                  }
@@ -274,7 +393,7 @@ index acf51d9..c238c45 100644
                  let (server, scale) = state
                      .world
                      .query_one_mut::<(&WlPointer, &SurfaceScaleFactor)>(target)
-@@ -769,6 +892,14 @@ impl Event for client::wl_pointer::Event {
+@@ -769,6 +903,14 @@ impl Event for client::wl_pointer::Event {
                      return;
                  };
  
@@ -289,7 +408,7 @@ index acf51d9..c238c45 100644
                  let (server, seat, current_surface) = query.get().unwrap();
  
                  // from linux/input-event-codes.h
-@@ -798,6 +929,9 @@ impl Event for client::wl_pointer::Event {
+@@ -798,6 +940,9 @@ impl Event for client::wl_pointer::Event {
                  cmd.run_on(&mut state.world);
              }
              _ => {
@@ -299,7 +418,7 @@ index acf51d9..c238c45 100644
                  let (server, current_surface) = state
                      .world
                      .query_one_mut::<(&WlPointer, Option<&CurrentSurface>)>(target)
-@@ -1451,6 +1585,25 @@ impl Event for c_dmabuf::zwp_linux_dmabuf_feedback_v1::Event {
+@@ -1451,6 +1596,25 @@ impl Event for c_dmabuf::zwp_linux_dmabuf_feedback_v1::Event {
  
  impl Event for zwp_relative_pointer_v1::Event {
      fn handle<C: XConnection>(self, target: Entity, state: &mut ServerState<C>) {
@@ -325,7 +444,7 @@ index acf51d9..c238c45 100644
          let server = state.world.get::<&RelativePointerServer>(target).unwrap();
          simple_event_shunt! {
              server, self => [
-@@ -1749,3 +1902,51 @@ impl Event for zwp_tablet_pad_strip_v2::Event {
+@@ -1749,3 +1913,51 @@ impl Event for zwp_tablet_pad_strip_v2::Event {
          }
      }
  }
@@ -378,7 +497,7 @@ index acf51d9..c238c45 100644
 +    }
 +}
 diff --git a/src/server/mod.rs b/src/server/mod.rs
-index a436331..a181a22 100644
+index a436331..6992b55 100644
 --- a/src/server/mod.rs
 +++ b/src/server/mod.rs
 @@ -1,3 +1,7 @@
@@ -389,23 +508,89 @@ index a436331..a181a22 100644
  mod clientside;
  mod decoration;
  mod dispatch;
-@@ -128,6 +132,7 @@ struct WindowOutputOffset {
+@@ -126,8 +130,72 @@ struct WindowOutputOffset {
+     y: i32,
+ }
  
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct BufferSize(i32, i32);
++
++impl From<WindowDims> for BufferSize {
++    fn from(d: WindowDims) -> Self {
++        Self(d.width.into(), d.height.into())
++    }
++}
++
++// X ConfigureNotify can precede the matching Wayland buffer by several frames.
++// Keep X coordinates current for input but render only at the attached buffer size.
++#[derive(Debug, Default)]
++struct OverlayFrames {
++    shown: Option<WindowDims>,
++    attached: Option<BufferSize>,
++    pending: std::collections::VecDeque<WindowDims>,
++}
++
++impl OverlayFrames {
++    fn request(&mut self, dims: WindowDims) -> bool {
++        if self
++            .shown
++            .is_some_and(|old| BufferSize::from(old) == dims.into())
++        {
++            self.shown = Some(dims);
++            self.pending.clear();
++            return true;
++        }
++        if self.pending.len() >= 16 {
++            self.pending.pop_front();
++        }
++        self.pending.push_back(dims);
++        false
++    }
++    fn present(&mut self, latest: WindowDims) -> Option<WindowDims> {
++        let size = self.attached.take()?;
++        let dims = if BufferSize::from(latest) == size {
++            self.pending.clear();
++            latest
++        } else if let Some(i) = self
++            .pending
++            .iter()
++            .rposition(|d| BufferSize::from(*d) == size)
++        {
++            let matched = self.pending[i];
++            self.pending.drain(..=i);
++            matched
++        } else {
++            // A late frame can still arrive after a resize was superseded.
++            let mut current = self.shown.unwrap_or(latest);
++            current.width = u16::try_from(size.0).ok()?;
++            current.height = u16::try_from(size.1).ok()?;
++            current
++        };
++        if self.shown == Some(dims) {
++            return None;
++        }
++        self.shown = Some(dims);
++        Some(dims)
++    }
++}
++
  #[derive(Debug)]
  struct WindowData {
++    frames: OverlayFrames,
 +    overlay_input: Option<Vec<x::Rectangle>>,
      mapped: bool,
      attrs: WindowAttributes,
      output_offset: WindowOutputOffset,
-@@ -137,6 +142,7 @@ struct WindowData {
+@@ -137,6 +205,8 @@ struct WindowData {
  impl WindowData {
      fn new(override_redirect: bool, dims: WindowDims, activation_token: Option<String>) -> Self {
          Self {
++            frames: OverlayFrames::default(),
 +            overlay_input: None,
              mapped: false,
              attrs: WindowAttributes {
                  role: WindowRole::new_basic(override_redirect),
-@@ -190,6 +196,7 @@ struct SurfaceSerial([u32; 2]);
+@@ -190,6 +260,7 @@ struct SurfaceSerial([u32; 2]);
  
  #[derive(Debug)]
  enum SurfaceRole {
@@ -413,7 +598,7 @@ index a436331..a181a22 100644
      Toplevel(Option<ToplevelData>),
      Popup(Option<PopupData>),
  }
-@@ -197,6 +204,7 @@ enum SurfaceRole {
+@@ -197,6 +268,7 @@ enum SurfaceRole {
  impl SurfaceRole {
      fn xdg(&self) -> Option<&XdgSurfaceData> {
          match self {
@@ -421,7 +606,7 @@ index a436331..a181a22 100644
              SurfaceRole::Toplevel(t) => t.as_ref().map(|t| &t.xdg),
              SurfaceRole::Popup(p) => p.as_ref().map(|p| &p.xdg),
          }
-@@ -204,6 +212,7 @@ impl SurfaceRole {
+@@ -204,6 +276,7 @@ impl SurfaceRole {
  
      fn xdg_mut(&mut self) -> Option<&mut XdgSurfaceData> {
          match self {
@@ -429,7 +614,7 @@ index a436331..a181a22 100644
              SurfaceRole::Toplevel(t) => t.as_mut().map(|t| &mut t.xdg),
              SurfaceRole::Popup(p) => p.as_mut().map(|p| &mut p.xdg),
          }
-@@ -211,6 +220,11 @@ impl SurfaceRole {
+@@ -211,6 +284,11 @@ impl SurfaceRole {
  
      fn destroy(&mut self) {
          match self {
@@ -441,7 +626,7 @@ index a436331..a181a22 100644
              SurfaceRole::Toplevel(Some(t)) => {
                  if let Some(decoration) = t.decoration.wl.take() {
                      decoration.destroy();
-@@ -476,6 +490,7 @@ pub struct InnerServerState<S: X11Selection> {
+@@ -476,6 +554,7 @@ pub struct InnerServerState<S: X11Selection> {
      last_focused_toplevel: Option<x::Window>,
      last_hovered: Option<x::Window>,
  
@@ -449,7 +634,7 @@ index a436331..a181a22 100644
      xdg_wm_base: XdgWmBase,
      compositor: client::wl_compositor::WlCompositor,
      subcompositor: WlSubcompositor,
-@@ -508,6 +523,9 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+@@ -508,6 +587,9 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
          let (global_list, queue) = registry_queue_init::<MyWorld>(&connection).unwrap();
          let qh = queue.handle();
  
@@ -459,7 +644,7 @@ index a436331..a181a22 100644
          let xdg_wm_base = global_list
              .bind::<XdgWmBase, _, _>(&qh, 2..=6, ())
              .expect("Could not bind xdg_wm_base");
-@@ -566,6 +584,7 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+@@ -566,6 +648,7 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
          let client = dh.insert_client(client, std::sync::Arc::new(())).unwrap();
  
          let inner = InnerServerState {
@@ -467,7 +652,7 @@ index a436331..a181a22 100644
              windows: HashMap::new(),
              pids: HashSet::new(),
              client,
-@@ -623,6 +642,46 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
+@@ -623,6 +706,53 @@ impl<S: X11Selection> ServerState<NoConnection<S>> {
  }
  
  impl<C: XConnection> ServerState<C> {
@@ -502,6 +687,13 @@ index a436331..a181a22 100644
 +        let Ok(surface) = self.world.get::<&client::wl_surface::WlSurface>(entity) else {
 +            return;
 +        };
++        if self
++            .world
++            .get::<&WindowData>(entity)
++            .is_ok_and(|w| w.frames.attached.is_some() || !w.frames.pending.is_empty())
++        {
++            return;
++        }
 +        self.apply_input(&surface, &rects, entity);
 +        if matches!(
 +            self.world.get::<&SurfaceRole>(entity).as_deref(),
@@ -514,7 +706,7 @@ index a436331..a181a22 100644
      pub fn run(&mut self) {
          if let Some(r) = self.queue.prepare_read() {
              let fd = r.connection_fd();
-@@ -1076,7 +1135,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+@@ -1076,7 +1206,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
              return true;
          };
  
@@ -523,44 +715,45 @@ index a436331..a181a22 100644
      }
  
      pub fn reconfigure_window(&mut self, event: x::ConfigureNotifyEvent) {
-@@ -1097,6 +1156,36 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+@@ -1097,6 +1227,29 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
              width: event.width(),
              height: event.height(),
          };
 +        if let Some(SurfaceRole::Overlay(layer, ready)) = data.get::<&SurfaceRole>().as_deref() {
-+            // Follow Chromium's absolute canvas bounds, including resizes during drag.
-+            // Xwayland keeps the pointer in the same output coordinate space.
-+            let old = win.attrs.dims;
-+            win.attrs.dims = dims;
-+            let scale = data.get::<&SurfaceScaleFactor>().map_or(1., |f| f.0);
-+            if old.width != dims.width || old.height != dims.height {
-+                let width = (dims.width as f64 / scale).ceil() as i32;
-+                let height = (dims.height as f64 / scale).ceil() as i32;
-+                layer.set_size(width as u32, height as u32);
-+                if let Some(viewport) =
-+                    data.get::<&wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>(
-+                    )
-+                {
-+                    viewport.set_destination(width, height);
-+                }
++            if win.attrs.dims == dims {
++                return;
 +            }
-+            layer.set_margin(
-+                (dims.y as f64 / scale).round() as i32,
-+                0,
-+                0,
-+                (dims.x as f64 / scale).round() as i32,
-+            );
-+            if *ready {
-+                data.get::<&client::wl_surface::WlSurface>()
-+                    .unwrap()
-+                    .commit();
++            win.attrs.dims = dims;
++            // Moving an unchanged buffer needs no repaint. Resize and its
++            // accompanying offset are latched at wl_surface.commit instead.
++            if *ready && win.frames.request(dims) {
++                let scale = data.get::<&SurfaceScaleFactor>().map_or(1., |f| f.0);
++                layer.set_margin(
++                    (dims.y as f64 / scale).round() as i32,
++                    0,
++                    0,
++                    (dims.x as f64 / scale).round() as i32,
++                );
++                if win.frames.attached.is_none() {
++                    data.get::<&client::wl_surface::WlSurface>()
++                        .unwrap()
++                        .commit();
++                }
 +            }
 +            return;
 +        }
          if dims == win.attrs.dims {
              return;
          } else if win.attrs.role.is_popup() {
-@@ -1398,7 +1487,89 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+@@ -1179,6 +1332,7 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+             if self.last_hovered == Some(window) {
+                 self.last_hovered.take();
+             }
++            win.frames = OverlayFrames::default();
+             win.mapped = false;
+         }
+ 
+@@ -1398,7 +1552,122 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
  
      /// Creates the appropriate xdg role (toplevel or popup) for the given window.
      /// Returns `true` if the created window is a toplevel.
@@ -572,6 +765,39 @@ index a436331..a181a22 100644
 +            )
 +        })
 +    }
++    fn prepare_overlay_frame(&self, entity: Entity, layer: &ZwlrLayerSurfaceV1) {
++        let Ok(data) = self.world.entity(entity) else {
++            return;
++        };
++        let Some(mut win) = data.get::<&mut WindowData>() else {
++            return;
++        };
++        let latest = win.attrs.dims;
++        let Some(dims) = win.frames.present(latest) else {
++            return;
++        };
++        let scale = data.get::<&SurfaceScaleFactor>().map_or(1., |f| f.0);
++        let width = (dims.width as f64 / scale).ceil() as i32;
++        let height = (dims.height as f64 / scale).ceil() as i32;
++        layer.set_size(width as u32, height as u32);
++        layer.set_margin(
++            (dims.y as f64 / scale).round() as i32,
++            0,
++            0,
++            (dims.x as f64 / scale).round() as i32,
++        );
++        if let Some(viewport) =
++            data.get::<&wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport>()
++        {
++            viewport.set_destination(width, height);
++        }
++        let surface = data.get::<&client::wl_surface::WlSurface>().unwrap();
++        surface.damage_buffer(0, 0, dims.width.into(), dims.height.into());
++        if let Some(rects) = win.overlay_input.as_ref() {
++            self.apply_input(&surface, rects, entity);
++        }
++    }
++
 +    fn apply_input(
 +        &self,
 +        surface: &client::wl_surface::WlSurface,
@@ -650,7 +876,7 @@ index a436331..a181a22 100644
          let xdg_surface;
          let mut popup_for = None;
          let mut fullscreen = false;
-@@ -1639,12 +1810,15 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
+@@ -1639,12 +1908,15 @@ impl<S: X11Selection + 'static> InnerServerState<S> {
          positioner
              .set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY);
          let popup = xdg.get_popup(
@@ -667,6 +893,55 @@ index a436331..a181a22 100644
          PopupData {
              popup,
              positioner,
+@@ -1664,3 +1936,48 @@ pub struct PendingSurfaceState {
+     pub width: i32,
+     pub height: i32,
+ }
++
++#[cfg(test)]
++mod overlay_frame_tests {
++    use super::*;
++    fn canvas(x: i16, width: u16) -> WindowDims {
++        WindowDims {
++            x,
++            y: 0,
++            width,
++            height: 1080,
++        }
++    }
++    #[test]
++    fn resize_waits_for_matching_buffer() {
++        let mut f = OverlayFrames::default();
++        let old = canvas(1048, 872);
++        let new = canvas(0, 1060);
++        f.attached = Some(old.into());
++        assert_eq!(f.present(old), Some(old));
++        assert!(!f.request(new));
++        assert_eq!(f.present(new), None);
++        f.attached = Some(old.into());
++        assert_eq!(f.present(new), None);
++        assert_eq!(f.shown, Some(old));
++        f.attached = Some(new.into());
++        assert_eq!(f.present(new), Some(new));
++        assert!(f.pending.is_empty());
++        assert!(f.request(canvas(10, 1060)));
++    }
++
++    #[test]
++    fn coalesced_drag_keeps_matching_origin() {
++        let mut f = OverlayFrames::default();
++        for i in 0..40 {
++            assert!(!f.request(canvas(i, 900 + i as u16)));
++        }
++        assert!(f.pending.len() <= 16);
++        let last = canvas(39, 939);
++        f.attached = Some(BufferSize(934, 1080));
++        assert_eq!(f.present(last), Some(canvas(34, 934)));
++        f.attached = Some(last.into());
++        assert_eq!(f.present(last), Some(last));
++        assert!(f.pending.is_empty());
++    }
++}
 diff --git a/src/xstate/mod.rs b/src/xstate/mod.rs
 index 6f08eb9..10998dc 100644
 --- a/src/xstate/mod.rs
