@@ -1,0 +1,314 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -28,9 +28,79 @@
+     property bool opened: false
+     property bool pinned: false
+     property string monitor: ""
+-    property bool go: false
+-    readonly property var models: {"kimi-k3": "Kimi K3", "kimi-k3.1-pro": "Kimi K3.1 Pro", "glm-5.4": "GLM-5.4", "glm-5.3-flash": "GLM-5.3 Flash", "minimax-m4": "MiniMax M4", "minimax-m3.1-flash": "MiniMax M3.1 Flash", "mimo-v2.6-pro": "MiMo V2.6 Pro", "mimo-v2.6-flash": "MiMo V2.6 Flash", "step-5": "Step 5", "hy4-flash": "Hy4 Flash"}
+-    property string modelId: "kimi-k3"
++    property bool go: true
++    property var models: ({})
++    property string modelId: "deepseek-v4.1-flash"
++    property var favorites: []
++    property bool fallback: false
++    property bool loaded: false
++    property string filter: ""
++    readonly property var matches: {
++        const q = filter.toLowerCase().replace(/[^a-z0-9]/g,"")
++        return Object.keys(models).filter(k => (k + models[k]).toLowerCase().replace(/[^a-z0-9]/g,"").includes(q))
++            .sort((a,b) => rank(a)-rank(b) || models[a].localeCompare(models[b]))
++    }
++    function rank(k) { return favorites.includes(k) ? 0 : k===modelId ? 1 : 2 }
++    function choose(k) {
++        if (!models[k]) return
++        modelId = k
++        picking = false
++        save()
++    }
++    function star(k) {
++        favorites = favorites.includes(k) ? favorites.filter(i=>i!==k) : [k,...favorites]
++        save()
++    }
++    function save() {
++        if (!loaded) return
++        writer.pending = JSON.stringify({go,model:modelId,favorites})+"\n"
++        writer.launch()
++    }
++    readonly property string catalogPath: Quickshell.env("HOME")+"/.config/caelestia/meowdive/catalog.py"
++    Process {
++        id: writer
++        property string pending
++        command: ["/usr/bin/python","-B",root.catalogPath,"save"]
++        function launch() {
++            if (running || !pending) return
++            stdinEnabled = true
++            running = true
++        }
++        onStarted: {
++            write(pending)
++            pending = ""
++            stdinEnabled = false
++        }
++        onExited: code => {
++            if (code) root.hint="无法保存模型偏好"
++            if (pending) Qt.callLater(launch)
++        }
++    }
++    Process {
++        id: reader
++        command: ["/usr/bin/python","-B",root.catalogPath]
++        stdout: SplitParser {
++            onRead: line => {
++                try {
++                    const data = JSON.parse(line)
++                    root.models = data.models
++                    root.fallback = data.fallback
++                    if (!root.loaded) {
++                        root.favorites = data.favorites
++                        root.go = data.go
++                        root.modelId = data.model
++                        root.loaded = true
++                    }
++                } catch (_) { root.hint="模型目录读取失败" }
++            }
++        }
++        onExited: code=>{ if(code) root.hint="无法加载 Go 目录" }
++    }
++    onOpenedChanged: if (opened && !reader.running) reader.running=true
++    onPickingChanged: {
++        filter=""
++        if (picking && !reader.running) reader.running=true
++    }
+     property bool picking: false
+     property bool needKey: false
+     property string action: ""
+@@ -44,7 +114,7 @@
+     property bool stopping: false
+     property string queue: ""
+     readonly property bool busy: !!action || stopping
+-    readonly property bool listening: action === "wake" || action === "voice"
++    readonly property bool listening: action === "wake" || action === "voice" || action === "dictate"
+     readonly property bool canMark: !!shot && box.length === 4
+     readonly property bool panelVisible: opened && !locked && action !== "capture" && !marking
+
+@@ -87,7 +157,8 @@
+         if (!opened || locked || busy) return
+         if (!["reset","drop"].includes(cmd)) pinned = true
+         picking = false
+-        if (cmd === "voice" || cmd === "wake") {
++        if (cmd === "voice" || cmd === "wake" || cmd === "dictate") {
++            voiceReady = endRequested = false
+             if (!Audio.source?.ready || Audio.sourceMuted) { hint = "请检查默认麦克风是否可用或已静音"; return }
+         }
+         if (cmd === "capture" || cmd === "drop" || cmd === "reset") {
+@@ -101,7 +172,7 @@
+             needKey = false
+         }
+         action = ["reset","drop"].includes(cmd) ? "" : cmd
+-        hint = ({ask:"正在分析…",capture:"正在框选…",voice:"正在加载本地识别…",wake:"正在加载唤醒词…",speak:"正在本机朗读…"})[cmd] || ""
++        hint = ({ask:"正在分析…",capture:"正在框选…",dictate:"正在加载听写…",voice:"正在加载本地识别…",wake:"正在加载唤醒词…",speak:"正在本机朗读…"})[cmd] || ""
+         queue += JSON.stringify(Object.assign({op:cmd},args)) + "\n"
+         if (job.running) flush()
+         else { job.stdinEnabled = true; job.running = true }
+@@ -110,6 +181,7 @@
+         if (queue) { job.write(queue); queue = "" }
+     }
+     function submit() {
++        if (go && !models[modelId]) { hint="请先选择可用的 Go 模型"; return }
+         if (!draft.trim() || busy || (needKey && !secret.trim())) return
+         box = []
+         send("ask",{model:modelId,provider:go ? "go":"codex", text:draft.trim(),token:go ? secret:""})
+@@ -117,13 +189,21 @@
+     }
+     function receive(data) {
+         if (locked || !opened || stopping) return
+-        if (data.status) { hint = data.status; return }
++        if (data.status) {
++            hint = data.status
++            if (listening) {
++                voiceReady = true
++                if (endRequested) finishVoice()
++            }
++            return
++        }
++        const appending = action === "dictate"
+         action = ""
+         hint = data.error || ""
+         if (data.needKey) { needKey = true; hint = "检查 Go 密钥或权限 · 手填密钥仅本次使用" }
+         if (data.image) { shot = data; hint = "预览已就绪 · 发送时附带此图" }
+         if (data.transcript !== undefined) {
+-            if (data.transcript) draft = data.transcript
++            if (data.transcript) draft = ((appending ? draft : "") + data.transcript).slice(0,512)
+             hint = data.transcript ? "已转写，请核对后发送" : "未识别到语音"
+         }
+         if (data.answer) {
+@@ -141,6 +221,42 @@
+         target: Audio
+         function onSourceMutedChanged() { if (Audio.sourceMuted && root.listening) root.stop() }
+         function onSourceChanged() { if (root.listening) root.stop() }
++    }
++    property bool voiceReady: false
++    property bool endRequested: false
++    property bool shortcutReady: false
++
++    function finishVoice() {
++        endRequested = true
++        hint = "正在完成转写…"
++        if (voiceReady && job.running) job.signal(10)
++    }
++    function rightCtrl() {
++        if (locked) return
++        if (listening) {
++            finishVoice()
++            return
++        }
++        if (busy || marking) return
++        const screen = Quickshell.screens.find(s=>s.name===(opened ? monitor : Hypr.focusedMonitor?.name)) ?? Quickshell.screens[0]
++        if (!screen || ShellState.componentsFor(screen)?.rootWindow?.hasFullscreen) return
++        const state = ShellState.forScreen(screen)
++        if (!state || state.launcher || state.session) return
++        show()
++        voiceReady = endRequested = false
++        send("dictate")
++    }
++    Process {
++        id: shortcut
++        command:["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/meowdive/rightctrl.py"]
++        running: !root.locked
++        stdout: SplitParser {
++            onRead: line => {
++                if (line==="ready") root.shortcutReady=true
++                else if (line==="voice") root.rightCtrl()
++            }
++        }
++        onExited:root.shortcutReady=false
+     }
+     IpcHandler {
+         target: "meowdive"
+@@ -206,12 +322,13 @@
+                             required property string modelData
+                             text:modelData
+                             active:root.go === (index === 1)
+-                            enabled:!root.busy
++                            enabled:!root.busy && root.loaded
+                             onClicked: {
+                                 if (active) return
+                                 const saved=root.draft
+                                 root.send("reset")
+                                 root.go=index===1
++                                root.save()
+                                 root.draft=saved
+                             }
+                         }
+@@ -224,25 +341,78 @@
+                     StyledText { text:"视觉模型"; color:Colours.palette.m3onSurfaceVariant; Layout.fillWidth:true }
+                     UI.Action {
+                         enabled: !root.busy
+-                        text:root.models[root.modelId]
++                        text:root.models[root.modelId] || "选择模型"
+                         glyph:root.picking ? "expand_less" : "expand_more"
+                         active:root.picking
+-                        onClicked:root.picking=!root.picking
+-                    }
+-                }
+-                GridLayout {
++                        onClicked:{root.picking=!root.picking; if (root.picking) Qt.callLater(()=>search.forceActiveFocus())}
++                    }
++                }
++                ColumnLayout {
++                    Layout.fillWidth:true
+                     visible:root.go && root.picking
+-                    Layout.fillWidth:true
+-                    columns:2
+-                    Repeater {
+-                        model:Object.keys(root.models)
+-                        UI.Action {
++                    spacing:6
++                    UI.Field {
++                        id: search
++                        Layout.fillWidth:true
++                        text:root.filter
++                        placeholderText:"搜索模型 · 星标置顶 · 共 "+Object.keys(root.models).length+" 个"
++                        onTextEdited: root.filter=text
++                        onAccepted: if (root.matches.length) root.choose(root.matches[0])
++                        Keys.onEscapePressed: root.picking=false
++                    }
++                    ListView {
++                        id: options
++                        Layout.fillWidth:true
++                        implicitHeight:168
++                        clip:true
++                        boundsBehavior:Flickable.StopAtBounds
++                        model:root.matches
++                        onModelChanged:positionViewAtBeginning()
++                        Controls.ScrollBar.vertical:Controls.ScrollBar {}
++                        StyledText {
++                            visible:!options.count
++                            anchors.centerIn:parent
++                            text:"没有匹配的视觉模型"
++                        }
++                        delegate:RowLayout {
++                            id: row
+                             required property string modelData
+-                            Layout.fillWidth:true
+-                            text:root.models[modelData]
+-                            glyph:active ? "check" : ""
+-                            active:root.modelId===modelData
+-                            onClicked: { root.modelId=modelData; root.picking=false }
++                            width:options.width-10
++                            height:42
++                            spacing:6
++                            readonly property bool current: root.modelId===modelData
++                            StyledRect {
++                                Layout.fillWidth:true
++                                implicitHeight:38
++                                radius:Tokens.rounding.medium
++                                color:row.current ? Colours.palette.m3primaryContainer : hit.containsMouse ? Colours.palette.m3surfaceContainerHighest : Colours.palette.m3surfaceContainerHigh
++                                RowLayout {
++                                    anchors.fill:parent
++                                    anchors.leftMargin:12
++                                    anchors.rightMargin:12
++                                    StyledText {
++                                        Layout.fillWidth:true
++                                        text:root.models[row.modelData] || row.modelData
++                                        elide:Text.ElideRight
++                                        color:row.current ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onSurface
++                                    }
++                                    MaterialIcon {visible:row.current; text:"check"; color:Colours.palette.m3onPrimaryContainer}
++                                }
++                                MouseArea {
++                                    id:hit
++                                    anchors.fill:parent
++                                    hoverEnabled:true
++                                    cursorShape:Qt.PointingHandCursor
++                                    onClicked:root.choose(row.modelData)
++                                }
++                            }
++                            UI.Action {
++                                glyph:"star"
++                                active:root.favorites.includes(row.modelData)
++                                subtle:true
++                                Accessible.name:active ? "取消收藏" : "收藏模型"
++                                onClicked:root.star(row.modelData)
++                            }
+                         }
+                     }
+                 }
+@@ -336,14 +506,14 @@
+                         glyph:root.busy ? "stop" : "arrow_upward"
+                         active:true
+                         enabled:!root.stopping && (root.busy || (!!ask.text.trim() && (!root.needKey || !!token.text.trim())))
+-                        onClicked: { if (root.busy) root.stop(); else root.submit() }
++                        onClicked: { if (root.listening) root.finishVoice(); else if (root.busy) root.stop(); else root.submit() }
+                     }
+                 }
+                 StyledText {
+                     Layout.fillWidth:true
+                     wrapMode:Text.Wrap
+                     color:root.listening ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+-                    text:root.hint || (root.picking ? "模型可用性取决于 Go 订阅和区域" : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭")
++                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : (root.shortcutReady ? "双击右 Ctrl 开始或结束听写 · 本地识别" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
+                 }
+             }
+         }

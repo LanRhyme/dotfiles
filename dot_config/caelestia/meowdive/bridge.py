@@ -2,6 +2,7 @@
 import base64, ctypes as ct, json, os, re, signal, subprocess as sp, sys, tempfile, time, uuid
 from pathlib import Path
 from urllib import request, error
+from catalog import catalog, DEFAULT
 
 HOME = Path.home()
 ASSETS = HOME / '.local/share/meowdive'
@@ -74,28 +75,56 @@ class NoRedirect(request.HTTPRedirectHandler):
 def go_request(route, token, session, body=None):
     headers={'User-Agent':'MeowDive/1.0','Authorization':'Bearer '+token,'x-opencode-session':session,
              'Content-Type':'application/json'}
+    if route=='anthropic/v1/messages':
+        headers['anthropic-version']='2023-06-01'
+        headers['x-api-key']=token
+    if route.startswith('google/'): headers['x-goog-api-key']=token
     req=request.Request(GO+route,headers=headers,data=json.dumps(body).encode() if body else None)
     with request.build_opener(NoRedirect).open(req,timeout=75 if body else 12) as response:
         return json.load(response)
 
-GO_MODELS = ('kimi-k3', 'kimi-k3.1-pro', 'glm-5.4', 'glm-5.3-flash', 'minimax-m4', 'minimax-m3.1-flash', 'mimo-v2.6-pro', 'mimo-v2.6-flash', 'step-5', 'hy4-flash')
-
-def ask_go(token, session, prompt, path, model='kimi-k3'):
-    if model not in GO_MODELS:
-        raise Problem('请选择受支持的 Go 视觉模型')
+def ask_go(token, session, prompt, path, model=DEFAULT):
+    entry=catalog()[0].get(model)
+    if not entry:
+        raise Problem('模型不在当前 Go 视觉目录中，请重新选择')
+    route=entry[1]
     if not token:
         raise Problem('请填入 Go 专用密钥')
     usage=go_request('v1/usage',token,session).get('usage',{})
     meters=[usage.get(k,{}) for k in ('rolling','weekly','monthly')]
     if any(m.get('status')!='ok' or not 0<=m.get('percent',100)<100 for m in meters):
         raise Problem('Go 额度不足或无法核对，已停止发送')
-    parts=[dict(type='text',text=prompt)]
-    if path:
-        url='data:image/png;base64,'+base64.b64encode(path.read_bytes()).decode()
-        parts.append(dict(type='image_url',image_url=dict(url=url)))
-    body=dict(model=model,messages=[dict(role='system',content=GUIDE),dict(role='user',content=parts)],stream=False)
-    res=go_request('openai/v1/chat/completions',token,session,body)
-    return res['choices'][0]['message']['content'], 'Go 已用 · 5h {}%  周 {}%  月 {}%'.format(*(m['percent'] for m in meters))
+    encoded=base64.b64encode(path.read_bytes()).decode() if path else ''
+    url='data:image/png;base64,'+encoded
+    def call(endpoint,**body):
+        return go_request(endpoint,token,session,body)
+    if route=='chat':
+        parts=[dict(type='text',text=prompt)]
+        if encoded: parts.append(dict(type='image_url',image_url=dict(url=url)))
+        result=call('openai/v1/chat/completions',model=model,stream=False,
+                    messages=[dict(role='system',content=GUIDE),dict(role='user',content=parts)])
+        text=result['choices'][0]['message']['content']
+    elif route=='messages':
+        parts=[dict(type='text',text=prompt)]
+        if encoded: parts.append(dict(type='image',source=dict(type='base64',media_type='image/png',data=encoded)))
+        result=call('anthropic/v1/messages',model=model,system=GUIDE,max_tokens=4096,
+                    messages=[dict(role='user',content=parts)])
+        text=''.join(p['text'] for p in result['content'] if p.get('type')=='text')
+    elif route=='responses':
+        parts=[dict(type='input_text',text=prompt)]
+        if encoded: parts.append(dict(type='input_image',image_url=url))
+        result=call('openai/v1/responses',model=model,instructions=GUIDE,store=False,
+                    input=[dict(role='user',content=parts)])
+        text=''.join(p['text'] for item in result['output'] for p in item.get('content',[]) if p.get('type')=='output_text')
+    elif route=='google':
+        parts=[dict(text=prompt)]
+        if encoded: parts.append(dict(inlineData=dict(mimeType='image/png',data=encoded)))
+        result=call('google/v1beta/models/'+model+':generateContent',
+                    systemInstruction=dict(parts=[dict(text=GUIDE)]),contents=[dict(role='user',parts=parts)])
+        text=''.join(p.get('text','') for p in result['candidates'][0]['content']['parts'] if not p.get('thought'))
+    else:
+        raise Problem('此模型的接口暂不支持')
+    return text, 'Go 已用 · 5h {}%  周 {}%  月 {}%'.format(*(m['percent'] for m in meters))
 
 def ask_codex(prompt,path,cwd):
     env={k:v for k,v in os.environ.items() if k in ('HOME','PATH','LANG','XDG_RUNTIME_DIR','DBUS_SESSION_BUS_ADDRESS','HTTPS_PROXY','HTTP_PROXY','NO_PROXY','https_proxy','http_proxy','no_proxy')}
@@ -125,8 +154,16 @@ def parse(text,has_image):
     except (KeyError,TypeError,ValueError):
         return text[:5000],[]
 
-def listen(wake):
-    global child
+finish_voice=False
+
+def finish(*_):
+    global finish_voice
+    finish_voice=True
+
+def listen(wake, manual=False):
+    global child, finish_voice
+    finish_voice=False
+    segments=[]
     lib=ct.CDLL(str(ASSETS/'libvosk.so'))
     ptr, string, num = ct.c_void_p,ct.c_char_p,ct.c_int
     def api(name,result,*args):
@@ -144,9 +181,9 @@ def listen(wake):
     try:
         child=sp.Popen(['parec','--raw','--format=s16le','--rate=16000','--channels=1','--latency-msec=80'],
             stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
-        emit(status='说“小猫”唤醒，关闭面板即停止' if wake else '正在听，说完后稍停')
+        emit(status='正在听写 · 再双击右 Ctrl 结束' if manual else '说“小猫”唤醒，关闭面板即停止' if wake else '正在听，说完后稍停')
         start=time.monotonic()
-        while wake or time.monotonic()-start<25:
+        while not finish_voice and (wake or time.monotonic()-start<(60 if manual else 25)):
             chunk=child.stdout.read(3200)
             if not chunk: raise Problem('无法读取系统麦克风')
             if feed(rec,chunk,len(chunk))!=1: continue
@@ -158,8 +195,12 @@ def listen(wake):
                 wake=False
                 start=time.monotonic()
                 emit(status='已唤醒，请说问题')
-            if s: return s
-        return json.loads(final(rec))['text'].replace(' ','')
+            if s:
+                if not manual: return s
+                segments.append(s)
+        if not wake:
+            segments.append(json.loads(final(rec))['text'].replace(' ',''))
+        return '，'.join(filter(None,segments))
     finally:
         terminate()
         api('recognizer_free',None,ptr)(rec)
@@ -213,10 +254,12 @@ def serve(folder):
                 wav=run(['espeak-ng','-v','cmn','-s','180','--stdout','--stdin'],req['text'][:600].encode())
                 run(['paplay','--raw','--format=s16le','--rate=22050','--channels=1'],wav[44:],timeout=180)
                 emit(done=True)
-            elif op in ('voice','wake'):
-                emit(transcript=listen(op=='wake'))
+            elif op in ('voice','wake','dictate'):
+                emit(transcript=listen(op=='wake',op=='dictate'))
         except error.HTTPError as e:
-            if e.code in (401,403):
+            if e.code == 403:
+                emit(error='Go 拒绝访问，请核对订阅和区域权限，DeepSeek 需要 Global')
+            elif e.code == 401:
                 ephemeral=''
                 emit(needKey=True)
             else: emit(error=f'Go 请求失败 · HTTP {e.code}，未切换计费渠道')
@@ -230,6 +273,7 @@ if __name__=='__main__':
     ct.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
     signal.signal(signal.SIGTERM,stop)
     signal.signal(signal.SIGHUP,stop)
+    signal.signal(signal.SIGUSR1,finish)
     with tempfile.TemporaryDirectory(prefix='meowdive-',dir=os.environ['XDG_RUNTIME_DIR']) as temp:
         try: serve(Path(temp))
         finally: terminate()
