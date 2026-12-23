@@ -124,11 +124,25 @@ def handoff(op, value, question, target):
 
 # The provider only emits one line to Open Skydive per observation. Never
 # execute unparsed model prose, parallel calls or incomplete argument streams.
-def chat_request(parts, native):
-    guide=GUIDE
+PAGE_KEYS={'page_down','page_up','home','end'}
+
+
+def guide_for(state):
+    if state.get('replyOnly'):
+        return GUIDE.splitlines()[0]+'\n本轮只读。直接用中文回答原问题，按最新画面说明能核实的内容和缺失的信息。不要调用工具、输出动作或声称未核实的操作已完成。'
+    if state.get('scrollPending'):
+        guide=re.sub(r'向上或向下滑动页面时.*?到达目标即停。|滚动示例.*?。','',GUIDE)
+        return guide.replace('只返回一个 JSON',
+            '本轮滚轮已发出，优先用新画面回答。禁止补滚或翻页，需要复核用 observe。\n只返回一个 JSON')
+    return GUIDE
+
+
+def chat_request(parts, native, state=None):
+    state=state or {}
+    guide=guide_for(state)
     body={}
-    if native:
-        guide=GUIDE.split('只返回一个 JSON')[0]+"""
+    if native and not state.get('replyOnly'):
+        guide=guide.split('只返回一个 JSON')[0]+"""
 每轮只调用一个函数，等待实际结果再规划下一步。不要并行调用或预先生成连续点击。不要把函数写成普通文字。仅当回答问题、需要澄清或所有动作都已核实，才用简短中文回复。后续请求的 results 是主机实际执行反馈。"""
         string={'type':'string'}
         integer={'type':'integer'}
@@ -154,13 +168,15 @@ def chat_request(parts, native):
             tool('mic','麦克风是否静音',flag),tool('mute','扬声器是否静音',flag),
             tool('source','切换麦克风，value 为 内置 或 micyou')]
         if any(p.get('type')=='image_url' for p in parts):
+            keys=[k for k in nav.KEYS if not state.get('scrollPending') or k not in PAGE_KEYS]
             body['tools'].extend([
                 tool('drag','仅明确要求的窗口内拖动，[起点x,起点y,终点x,终点y] 均为截图 10–990 的整数',
                      dict(type='array',items=dict(type='integer',minimum=10,maximum=990),minItems=4,maxItems=4)),
-                tool('shortcut','只允许命名的导航快捷键，不接受按键字符串',dict(type='string',enum=list(nav.KEYS))),
+                tool('shortcut','只允许命名的导航快捷键，不接受按键字符串',dict(type='string',enum=keys)),
                 tool('find','在 Zen 当前页查找用户指令中的短语，不联网',dict(type='string',maxLength=100))])
-            body['tools'].append(tool('scroll','向上或向下滚动页面一次，box 是正文内的小范围，0–1000 的 [左,上,右,下]',
-                                      dict(type='string',enum=['up','down'])))
+            if not state.get('scrollPending'):
+                body['tools'].append(tool('scroll','向上或向下滚动页面一次，box 是正文内的小范围，0–1000 的 [左,上,右,下]',
+                                          dict(type='string',enum=['up','down'])))
     body['messages']=[dict(role='system',content=guide),dict(role='user',content=parts)]
     return body
 
@@ -355,7 +371,7 @@ class Session:
         self.clicks=[]
         self.blocked=None
         self.replans=0
-        self.pending_scroll=False
+        self.pending_scroll=None
         self.refinements=0
         self.refocus=None
         self.unverified=False
@@ -486,7 +502,7 @@ class Session:
         if any(s['tool']==op and s['value']==v and not s.get('missingBox') for s in self.steps):
             return '该操作已执行，未再次触发'
 
-    async def recover(self,op,v,reason):
+    async def recover(self,op,v,reason,*,review_scroll=False):
         """Wait locally, then return an empty turn so the model gets a fresh frame."""
         if not self.view or self.forced:
             raise desk.Refuse(reason+'，已停止重复步骤')
@@ -494,20 +510,32 @@ class Session:
         if not target:
             raise desk.Refuse('无法确认当前窗口，未重试')
         nav.focus(target)
-        refusal=handoff(op,v,self.question,target)
-        if refusal:
-            raise desk.Refuse(refusal)
+        # A scroll review only captures. The rejected proposal must never
+        # reach the dispatcher, even when the earlier scroll is later verified.
+        if not review_scroll:
+            refusal=handoff(op,v,self.question,target)
+            if refusal:
+                raise desk.Refuse(refusal)
         if self.replans>=MAX_REPLANS:
             raise desk.Refuse(reason+'，两次重新规划仍未找到可执行的新步骤')
-        if self.calls+1>=self.limit:
+        if self.calls+1>=self.limit and not review_scroll:
             raise desk.Refuse(reason+'，剩余额度不足以重新规划')
-        self.b.emit(progress=f'跳过重复操作 · 正在核对画面 {self.replans+1}/{MAX_REPLANS}',point=[])
+        status='正在复核滚动' if review_scroll else '跳过重复操作 · 正在核对画面'
+        self.b.emit(progress=f'{status} {self.replans+1}/{MAX_REPLANS}',point=[])
         self.view.hide()
-        await nav.settle(self.view,self.ring,target,waiting=True,require_stable=True)
+        if review_scroll:
+            before,box,direction,index=self.pending_scroll
+            if await self.check_scroll(target,before,box,direction,review=True):
+                self.pending_scroll=None
+                result='已'+label('scroll',direction)+'，延迟复核确认了内容移动'
+                self.steps[index].update(motionVerified=True,result=result)
+                reason='已核实先前滚动，本次提议未执行，请根据新画面重新决定'
+        else:
+            await nav.settle(self.view,self.ring,target,waiting=True,require_stable=True)
         nav.focus(target)
         self.navigation_target=target
         self.blocked=dict(tool=op,reason=reason,executed=False)
-        if op=='click':
+        if op in ('click','scroll'):
             self.blocked.update(value=v,box=self.box)
         elif op=='shortcut':
             self.blocked['value']=v
@@ -526,6 +554,7 @@ class Session:
         self.calls+=1
         self.by_position=False
         remaining=self.limit-self.calls
+        reply_only=bool(self.pending_scroll and (not remaining or self.replans>=MAX_REPLANS))
         self.plan=None
         b=self.b
         try:
@@ -559,12 +588,16 @@ class Session:
             if self.navigation_target:
                 instruction+='只报告已核实的步骤和画面内容，未看到目标要明确说明。'
         if self.pending_scroll:
-            instruction+=('滚轮已发出，位移待核实，不代表已到页首或页尾。请检查滚动后的最新画面，'
-                          '不要补滚或翻页。看不清时不能声称已成功或已到底。')
-            if self.scroll_only or not remaining:
-                instruction+='只说明能核实的结果，不再操作。'
+            if reply_only:
+                instruction='只读回答。优先回答原问题，逐项说明当前画面能确定的内容。若内容不全，请具体指出缺少什么。'
+            instruction+=('滚轮已发出，位移待核实，不代表已到页首或页尾。检查最新画面，不要补滚或翻页。'
+                          '看不清时不能声称已成功或已到底。')
+            if reply_only:
+                instruction+='不再调用任何工具。'
+            elif self.scroll_only:
+                instruction+='只报告核实的结果，必要时用 observe 复核。'
             else:
-                instruction+='若目标已可见，继续处理原任务。'
+                instruction+='优先用可见信息回答，已看到目标可继续原任务的其他步骤，等待加载请用 observe。'
         if self.discarded:
             instruction+=f'上一轮只处理了第一步，后续 {self.discarded} 个动作均未执行。以 results 和最新观察为准。'
             self.discarded=0
@@ -574,11 +607,12 @@ class Session:
         prompt=json.dumps(dict(history=self.history,question=self.question,results=self.steps,
             **({'retryClick':self.refocus} if self.refocus else {}),
             **({'blockedAction':self.blocked} if self.blocked else {}),
+            **({'scrollPending':True,'replyOnly':reply_only} if self.pending_scroll else {}),
             observation=context,remaining=remaining,instruction=instruction,
             screen='最新截图' if self.view else '仅文字，无截图'),ensure_ascii=False)
         state='重新定位点击目标' if self.refocus else ('核对执行结果' if self.steps else '正在规划')
         if self.blocked:
-            state='正在重新规划'
+            state='正在读取当前画面' if reply_only else '正在重新规划'
         b.emit(progress=f'{state} · {self.calls}/{self.limit}',step=self.calls)
         try:
             if self.blocked or self.pending_scroll:
@@ -587,7 +621,14 @@ class Session:
             if self.blocked or self.pending_scroll:
                 nav.focus(self.navigation_target)
             answer,action,self.box=decode(raw,bool(self.view))
-            if self.scroll_only and action==dict(tool='observe',value=None):
+            if reply_only:
+                if action is not None or not answer:
+                    self.stop('已保留当前进度，模型未提供可核实的文字回答')
+                    return
+                self.message=answer[:5000]
+                yield 'done "reply"\n'
+                return
+            if self.scroll_only and not self.pending_scroll and action==dict(tool='observe',value=None):
                 if self.steps or self.correction:
                     self.stop('模型只请求刷新画面，未继续滚动')
                     return
@@ -613,11 +654,12 @@ class Session:
                 self.stop('已到本轮上限，未执行新操作。'+(self.steps[-1]['result'] if self.steps else ''))
                 return
             self.plan=validate(action)
-            if self.pending_scroll:
+            if self.pending_scroll and not self.refocus:
                 op,v=self.plan
-                if (op=='scroll' or (op=='shortcut' and v in ('page_down','page_up','home','end'))
+                if (op in ('scroll','observe') or (op=='shortcut' and v in PAGE_KEYS)
                         or (op=='click' and nav.PAGE.fullmatch(v))):
-                    raise desk.Refuse('已发出滚动，未能核实位移，已避免再次滚动')
+                    await self.recover(op,v,'上次滚动位移待核实，已刷新画面，未追加滚动',review_scroll=True)
+                    return
             if self.refocus and (self.plan[0]!='click' or not self.box or
                                  desk.control_name(self.plan[1])!=desk.control_name(self.refocus['control'])):
                 raise desk.Refuse('重新定位时目标改变或缺少有效落点，未点击')
@@ -676,23 +718,33 @@ class Session:
             raise desk.NoControl('没有匹配到控件，请根据新画面给出 box')
 
     async def scroll(self,v,target,result):
-        from sight import scroll_changed,scroll_shift
         self.view.hide()
         before=self.view.visual_scroll(target,self.box,v)
         result.posted_t=self.clock.now()
         self.navigation_target=target
+        if await self.check_scroll(target,before,self.box,v):
+            self.pending_scroll=None
+            return '已'+label('scroll',v)+'，已核实内容移动'
+        # Retain only the original in-memory reference until the next real
+        # action or end of this turn. Never send it as an extra attachment.
+        self.pending_scroll=(before,self.box,v,len(self.steps))
+        return '已发出'+label('scroll',v)+'，位移待核实，已刷新画面，请勿补滚'
+
+    async def check_scroll(self,target,before,box,direction,*,review=False):
+        from sight import scroll_changed,scroll_shift
         previous=prior_shift=None
         # Wait for two consistent frames. Only the settled image, never the
         # intermediate samples, goes to the next planning request.
-        for delay in (.22,.32,.38,.43,.55,.57,.26):
+        delays=(.14,.23,.36,.48) if review else (.22,.32,.38,.43,.55,.57,.26)
+        for delay in delays:
             await asyncio.sleep(delay)
             nav.focus(target)
             current=self.view.grab()
             nav.focus(target)
-            shift=scroll_shift(before,current,self.box,v)
+            shift=scroll_shift(before,current,box,direction)
             stable=(previous is not None and abs(shift-prior_shift)<=1
                     and nav.same(nav.thumb(previous),nav.thumb(current))
-                    and not scroll_changed(previous,current,self.box))
+                    and not scroll_changed(previous,current,box))
             if stable and shift and prior_shift:
                 break
             previous,prior_shift=current,shift
@@ -701,11 +753,8 @@ class Session:
                 raise desk.Refuse('已发出滚动，画面尚未稳定，未追加滚动')
             shift=0
         nav.focus(target)
-        self.pending_scroll=not shift
         self.ring.capture(settled=current,verified=bool(shift))
-        if self.pending_scroll:
-            return '已发出'+label('scroll',v)+'，位移待核实，已刷新画面，请勿补滚'
-        return '已'+label('scroll',v)+'，已核实内容移动'
+        return bool(shift)
 
     async def execute(self,cmd,frame):
         result=ExecResult(cmd)
@@ -790,7 +839,7 @@ class Session:
             if op=='scroll':
                 self.correction=''
             elif op!='observe':
-                self.pending_scroll=False
+                self.pending_scroll=None
                 if not pagination and op not in ('shortcut','drag','find'):
                     self.navigation_target=None
             if self.forced:

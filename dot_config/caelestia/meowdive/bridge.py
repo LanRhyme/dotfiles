@@ -8,7 +8,7 @@ import speech
 HOME = Path.home()
 ASSETS = HOME / '.local/share/meowdive'
 GO = 'https://opencode.ai/inference/go/'
-from pilot import GUIDE, turn, chat_request, chat_result
+from pilot import guide_for, turn, chat_request, chat_result
 child = None
 
 class Problem(Exception):
@@ -127,29 +127,30 @@ def ask_go(token, session, prompt, path, model=DEFAULT):
     url='data:image/png;base64,'+encoded
     def call(endpoint,**body):
         return go_request(endpoint,token,session,body)
+    state=json.loads(prompt)
     if route=='chat':
         parts=[dict(type='text',text=prompt)]
         if encoded: parts.append(dict(type='image_url',image_url=dict(url=url)))
-        body=chat_request(parts,model in tool_models and json.loads(prompt)['remaining']>0)
+        body=chat_request(parts,model in tool_models and state['remaining']>0,state)
         result=call('openai/v1/chat/completions',model=model,stream=False,**body)
         text=chat_result(result['choices'][0], 'tools' in body)
     elif route=='messages':
         parts=[dict(type='text',text=prompt)]
         if encoded: parts.append(dict(type='image',source=dict(type='base64',media_type='image/png',data=encoded)))
-        result=call('anthropic/v1/messages',model=model,system=GUIDE,max_tokens=4096,
+        result=call('anthropic/v1/messages',model=model,system=guide_for(state),max_tokens=4096,
                     messages=[dict(role='user',content=parts)])
         text=''.join(p['text'] for p in result['content'] if p.get('type')=='text')
     elif route=='responses':
         parts=[dict(type='input_text',text=prompt)]
         if encoded: parts.append(dict(type='input_image',image_url=url))
-        result=call('openai/v1/responses',model=model,instructions=GUIDE,store=False,
+        result=call('openai/v1/responses',model=model,instructions=guide_for(state),store=False,
                     input=[dict(role='user',content=parts)])
         text=''.join(p['text'] for item in result['output'] for p in item.get('content',[]) if p.get('type')=='output_text')
     elif route=='google':
         parts=[dict(text=prompt)]
         if encoded: parts.append(dict(inlineData=dict(mimeType='image/png',data=encoded)))
         result=call('google/v1beta/models/'+model+':generateContent',
-                    systemInstruction=dict(parts=[dict(text=GUIDE)]),contents=[dict(role='user',parts=parts)])
+                    systemInstruction=dict(parts=[dict(text=guide_for(state))]),contents=[dict(role='user',parts=parts)])
         text=''.join(p.get('text','') for p in result['candidates'][0]['content']['parts'] if not p.get('thought'))
     else:
         raise Problem('此模型的接口暂不支持')
@@ -164,7 +165,7 @@ def ask_codex(prompt,path,cwd):
           '--disable','shell_tool','--disable','apps','--disable','plugins','-c','project_doc_max_bytes=0','-c','web_search="disabled"']
     if path:
         args+=['--image',str(path)]
-    text=run(args+['-'],(GUIDE+'\n'+prompt).encode(),120,cwd,env).decode()
+    text=run(args+['-'],(guide_for(json.loads(prompt))+'\n'+prompt).encode(),120,cwd,env).decode()
     return text,'Codex · ChatGPT'
 
 finish_voice=False
