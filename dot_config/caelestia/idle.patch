@@ -1,0 +1,191 @@
+--- a/services/Hypr.qml
++++ b/services/Hypr.qml
+@@ -391,25 +391,47 @@
+         target: Quickshell
+     }
+
+-    // Lock LEDs: sysfs has no change notifications, so poll the tiny files.
++    // Keep stdin open for a timed read. EOF also stops the watcher on shell exit.
+     Process {
+         id: ledProc
+-
+-        command: ["sh", "-c", "for f in /sys/class/leds/*::capslock/brightness; do cat \"$f\"; done | sort -r | head -1; for f in /sys/class/leds/*::numlock/brightness; do cat \"$f\"; done | sort -r | head -1"]
+-        stdout: StdioCollector {
+-            onStreamFinished: {
+-                const [c, n] = text.trim().split("\n");
+-                root.capsLock = c === "1";
+-                root.numLock = n === "1";
+-            }
+-        }
++        running: true
++        stdinEnabled: true
++        command: ["/usr/bin/bash", "--noprofile", "--norc", "-c", `
++            shopt -s nullglob
++            led() {
++                local file value
++                for file in /sys/class/leds/*::"$1"/brightness; do
++                    if IFS= read -r value 2>/dev/null < "$file" && [[ $value == 1 ]]; then
++                        return 0
++                    fi
++                done
++                return 1
++            }
++            last=unset
++            while :; do
++                caps=0 num=0
++                if led capslock; then caps=1; fi
++                if led numlock; then num=1; fi
++                if [[ $caps$num != "$last" ]]; then
++                    last=$caps$num
++                    echo "$last"
++                fi
++                IFS= read -r -t 0.5 || (( $? > 128 )) || exit 0
++            done
++        `]
++        stdout: SplitParser {
++            onRead: line => {
++                if (!/^[01]{2}$/.test(line)) return;
++                root.capsLock = line[0] === "1";
++                root.numLock = line[1] === "1";
++            }
++        }
++        onExited: ledRestart.restart()
+     }
+
+     Timer {
+-        running: true
+-        repeat: true
+-        triggeredOnStart: true
+-        interval: 500
++        id: ledRestart
++        interval: 2000
+         onTriggered: ledProc.running = true
+     }
+
+--- a/services/Time.qml
++++ b/services/Time.qml
+@@ -11,6 +11,8 @@
+     // Keep the last tick available while SystemClock is torn down on reload.
+     property date lastTick: new Date()
+     readonly property date date: lastTick
++    // Share the existing clock across visible relative-time labels.
++    readonly property double notificationTick: Math.floor(date.getTime() / 5000) * 5000
+     readonly property int hours: date.getHours()
+     readonly property int minutes: date.getMinutes()
+     readonly property int seconds: date.getSeconds()
+--- a/services/NotifData.qml
++++ b/services/NotifData.qml
+@@ -17,8 +17,8 @@
+     property var locks: new Set()
+
+     property date time: new Date()
+-    property int ageMins: 0
+-    readonly property string timeStr: {
++    function timeLabel(): string {
++        const ageMins = Math.floor((Time.notificationTick - time.getTime()) / 60000);
+         if (ageMins < 1)
+             return Tr.tr("now");
+
+@@ -30,13 +30,6 @@
+         if (h > 0)
+             return Tr.trCtx("%1h", "abbreviated notification age, hours").arg(h);
+         return Tr.trCtx("%1m", "abbreviated notification age, minutes").arg(ageMins);
+-    }
+-
+-    readonly property Timer timeStrTimer: Timer {
+-        running: !notif.closed
+-        repeat: true
+-        interval: 5000
+-        onTriggered: notif.updateTimeStr()
+     }
+
+     property Notification notification
+@@ -64,7 +57,7 @@
+     }
+
+     readonly property Timer timer: Timer {
+-        running: true
++        running: notif.popup && !notif.closed
+         interval: notif.expireTimeout > 0 ? notif.expireTimeout : notif.hasFullscreen ? GlobalConfig.notifs.fullscreenExpireTimeout : GlobalConfig.notifs.defaultExpireTimeout
+         onTriggered: {
+             // Always expire if the active workspace has a fullscreen window
+@@ -180,26 +173,6 @@
+         target: notif.notification
+     }
+
+-    function updateTimeStr(): void {
+-        const diff = Date.now() - time.getTime();
+-        const m = Math.floor(diff / 60000);
+-        ageMins = m;
+-
+-        if (m < 1) {
+-            timeStrTimer.interval = 5000;
+-        } else {
+-            const h = Math.floor(m / 60);
+-            const d = Math.floor(h / 24);
+-
+-            if (d > 0)
+-                timeStrTimer.interval = 3600000;
+-            else if (h > 0)
+-                timeStrTimer.interval = 300000;
+-            else
+-                timeStrTimer.interval = m < 10 ? 30000 : 60000;
+-        }
+-    }
+-
+     function maybeTriggerDummyImageLoader(): void {
+         if (image && !image.startsWith("image://icon/") && !image.startsWith(Paths.notifimagecache))
+             dummyImageLoader.active = true;
+--- a/modules/sidebar/Notif.qml
++++ b/modules/sidebar/Notif.qml
+@@ -104,7 +104,7 @@
+
+         sourceComponent: StyledText {
+             animate: true
+-            text: root.modelData?.timeStr ?? ""
++            text: visible ? (root.modelData?.timeLabel?.() ?? "") : ""
+             color: Colours.palette.m3outline
+             font: Tokens.font.body.small
+         }
+--- a/modules/sidebar/NotifGroup.qml
++++ b/modules/sidebar/NotifGroup.qml
+@@ -188,7 +188,7 @@
+                 }
+                 StyledText {
+                     animate: true
+-                    text: root.activeNotifs[0]?.timeStr ?? ""
++                    text: visible ? (root.activeNotifs[0]?.timeLabel?.() ?? "") : ""
+                     color: Colours.palette.m3outline
+                     font: Tokens.font.body.small
+                 }
+--- a/modules/lock/NotifGroup.qml
++++ b/modules/lock/NotifGroup.qml
+@@ -162,7 +162,7 @@
+
+                 StyledText {
+                     animate: true
+-                    text: root.notifs[0]?.timeStr ?? ""
++                    text: visible ? (root.notifs[0]?.timeLabel?.() ?? "") : ""
+                     color: Colours.palette.m3outline
+                     font: Tokens.font.body.small
+                 }
+--- a/modules/notifications/Notification.qml
++++ b/modules/notifications/Notification.qml
+@@ -20,7 +20,7 @@
+     property NotifData heldData
+     readonly property var modelData: heldData ?? sourceData ?? emptyEntry
+     readonly property var emptyEntry: ({
+-        image: "", appIcon: "", body: "", summary: "", appName: "", timeStr: "",
++        image: "", appIcon: "", body: "", summary: "", appName: "",
+         urgency: NotificationUrgency.Normal, actions: [], hints: ({})
+     })
+     enabled: !!(heldData ?? sourceData)
+@@ -347,7 +347,7 @@
+
+                 animate: true
+                 horizontalAlignment: Text.AlignLeft
+-                text: root.modelData.timeStr
++                text: visible ? (root.modelData?.timeLabel?.() ?? "") : ""
+                 color: Colours.palette.m3onSurfaceVariant
+                 font: Tokens.font.body.small
+             }
