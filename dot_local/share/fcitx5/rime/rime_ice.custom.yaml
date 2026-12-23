@@ -179,3 +179,8 @@ patch:
       - derive/ong$/on/ # lon → long
       - derive/([tl])eng$/$1en/ # ten → teng
       - derive/([qwrtypsdfghjklzxcbnm])([aeio])ng$/$1ng/ # lng → lang、leng、ling、long
+
+  # Nexus 本地短语与汉英释义
+  "engine/translators/@before 1": lua_translator@*nexus_phrases
+  "key_binder/bindings/+":
+    - { when: always, accept: "Control+Alt+y", toggle: zh2en }

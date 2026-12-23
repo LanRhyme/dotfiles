@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.gnome.NautilusPreviewer
+Exec=/usr/bin/python -B /home/lanrhyme/.config/caelestia/desk-tools.py preview

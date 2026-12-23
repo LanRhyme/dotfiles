@@ -1,0 +1,59 @@
+diff -urN before/modules/osd/Content.qml after/modules/osd/Content.qml
+--- before/modules/osd/Content.qml	2026-12-18 00:00:48.148178028 +0800
++++ after/modules/osd/Content.qml	2026-12-18 00:00:48.196844769 +0800
+@@ -219,6 +219,7 @@
+                     anchors.fill: parent
+ 
+                     icon: `brightness_${(Math.round(value * 6) + 1)}`
++                    from: root.monitor?.minimumBrightness ?? 0.01
+                     value: root.brightness
+                     onMoved: root.monitor?.setBrightness(value)
+                 }
+diff -urN before/services/Brightness.qml after/services/Brightness.qml
+--- before/services/Brightness.qml	2026-12-18 00:00:48.149177899 +0800
++++ after/services/Brightness.qml	2026-12-18 00:00:48.196568082 +0800
+@@ -170,6 +170,8 @@
+         readonly property bool isDdc: ddcInfo !== null
+         readonly property string busNum: ddcInfo?.busNum ?? ""
+         readonly property bool isAppleDisplay: root.appleDisplayPresent && modelData.model.startsWith("StudioDisplay")
++        // Internal backlights can switch off completely at zero.
++        readonly property real minimumBrightness: isAppleDisplay || isDdc ? 0 : 0.01
+         property real brightness
+         property real queuedBrightness: NaN
+ 
+@@ -198,7 +200,8 @@
+         }
+ 
+         function setBrightness(value: real): void {
+-            value = Math.max(0, Math.min(1, value));
++            if (!Number.isFinite(value)) return;
++            value = Math.max(minimumBrightness, Math.min(1, value));
+             const rounded = Math.round(value * 100);
+             if (Math.round(brightness * 100) === rounded)
+                 return;
+@@ -208,14 +211,14 @@
+                 return;
+             }
+ 
+-            brightness = value;
++            brightness = minimumBrightness > 0 ? rounded / 100 : value;
+ 
+             if (isAppleDisplay)
+                 Quickshell.execDetached(["asdbctl", "set", rounded]);
+             else if (isDdc)
+                 Quickshell.execDetached(["ddcutil", "-b", busNum, "setvcp", "10", rounded]);
+             else
+-                Quickshell.execDetached(["brightnessctl", "s", `${rounded}%`]);
++                Quickshell.execDetached(["brightnessctl", "-c", "backlight", "s", `${rounded}%`]);
+ 
+             if (isDdc)
+                 timer.restart();
+@@ -227,7 +230,7 @@
+             else if (isDdc)
+                 initProc.command = ["ddcutil", "-b", busNum, "getvcp", "10", "--brief"];
+             else
+-                initProc.command = ["sh", "-c", "echo a b c $(brightnessctl g) $(brightnessctl m)"];
++                initProc.command = ["sh", "-c", "echo a b c $(brightnessctl -c backlight g) $(brightnessctl -c backlight m)"];
+ 
+             initProc.running = true;
+         }

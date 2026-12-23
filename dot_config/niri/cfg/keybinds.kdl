@@ -3,8 +3,8 @@ binds {
     // ────────────── Keybindings ──────────────
     // https://github.com/YaLTeR/niri/wiki/Configuration:-Key-Bindings
 
-    // ─── noctalia-shell keybinds ───
-    // https://docs.noctalia.dev/getting-started/keybinds/
+    // ─── caelestia-shell keybinds ───
+    // Caelestia niri IPC
 
     Mod+Shift+ESCAPE                     { show-hotkey-overlay; }
 
@@ -12,26 +12,26 @@ binds {
     Mod+Return                          hotkey-overlay-title="Open Terminal: Ghostty" { spawn "ghostty"; }
     Mod+Space                           hotkey-overlay-title="Open App Launcher: caelestia launcher" { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call drawers toggle launcher"; }
     Mod+B                               hotkey-overlay-title="Open Browser: firefox" { spawn "firefox"; }
-    Mod+ALT+L                           hotkey-overlay-title="Lock Screen: noctalia lock" { spawn-sh "noctalia msg session lock"; }
-    Mod+Shift+Q                        hotkey-overlay-title="Session Menu: noctalia sessionMenu" { spawn-sh "noctalia msg panel-toggle sessionMenu"; }
-    Mod+A                               hotkey-overlay-title="Control Center: noctalia control-center" { spawn-sh "noctalia msg panel-toggle control-center"; }
+    Mod+ALT+L                           hotkey-overlay-title="Lock Screen: caelestia lock" { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call lock lock"; }
+    Mod+Shift+Q                        hotkey-overlay-title="Session Menu: caelestia sessionMenu" { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call drawers toggle session"; }
+    Mod+A                               hotkey-overlay-title="Control Center: caelestia control-center" { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call drawers toggle dashboard"; }
 
     // Please choose your own file manager.
     Mod+E                               hotkey-overlay-title="File Manager: Nautilus" { spawn "nautilus"; }
 
     // ─── Media Controls ───
-    XF86AudioRaiseVolume                allow-when-locked=true { spawn-sh "noctalia msg volume-up"; }
-    XF86AudioLowerVolume                allow-when-locked=true { spawn-sh "noctalia msg volume-down"; }
-    XF86AudioMute                       allow-when-locked=true { spawn-sh "noctalia msg volume-mute"; }
-    XF86AudioMicMute                    allow-when-locked=true { spawn-sh "noctalia msg mic-mute"; }
-    XF86AudioNext                       allow-when-locked=true { spawn-sh "noctalia msg media next"; }
-    XF86AudioPrev                       allow-when-locked=true { spawn-sh "noctalia msg media previous"; }
-    XF86AudioPlay                       allow-when-locked=true { spawn-sh "noctalia msg media toggle"; }
-    XF86AudioPause                      allow-when-locked=true { spawn-sh "noctalia msg media toggle"; }
+    XF86AudioRaiseVolume                allow-when-locked=true { spawn-sh "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"; }
+    XF86AudioLowerVolume                allow-when-locked=true { spawn-sh "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"; }
+    XF86AudioMute                       allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"; }
+    XF86AudioMicMute                    allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
+    XF86AudioNext                       allow-when-locked=true { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call mpris next"; }
+    XF86AudioPrev                       allow-when-locked=true { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call mpris previous"; }
+    XF86AudioPlay                       allow-when-locked=true { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call mpris playPause"; }
+    XF86AudioPause                      allow-when-locked=true { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call mpris playPause"; }
 
     // ─── Brightness Controls ───
-    XF86MonBrightnessUp                 allow-when-locked=true { spawn-sh "noctalia msg brightness-up"; }
-    XF86MonBrightnessDown               allow-when-locked=true { spawn-sh "noctalia msg brightness-down"; }
+    XF86MonBrightnessUp                 allow-when-locked=true { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call brightness set +10%"; }
+    XF86MonBrightnessDown               allow-when-locked=true { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call brightness set 10%-"; }
 
     // ─── Window Movement and Focus ───
     Mod+Q                               { close-window; }
@@ -148,5 +148,8 @@ binds {
     Mod+Shift+U hotkey-overlay-title="Toggle UGEE Key Bridge" { spawn-sh "/home/lanrhyme/.local/bin/ugee-bridge-toggle"; }
 
     // ─── Clipboard ───
-    Mod+V                               hotkey-overlay-title="Clipboard: noctalia clipboard" { spawn-sh "noctalia msg panel-toggle clipboard"; }
+    Mod+V                               hotkey-overlay-title="剪贴板" { spawn "/usr/bin/python" "-B" "/home/lanrhyme/.config/caelestia/desk-tools.py" "clipboard"; }
+    Mod+Shift+R                         hotkey-overlay-title="录屏控制面板" { spawn-sh "qs -p ~/.local/opt/caelestia-niri/run ipc call drawers toggle utilities"; }
+    Mod+Shift+D                         hotkey-overlay-title="文件暂存岛" { spawn "/usr/bin/python" "-B" "/home/lanrhyme/.config/caelestia/desk-tools.py" "shelf"; }
+    Mod+Shift+V                               hotkey-overlay-title="剪贴板 · 经典列表" { spawn-sh "item=$(cliphist list | fuzzel --dmenu) && test -n \"$item\" && cliphist decode \"$item\" | wl-copy"; }
 }

@@ -10,22 +10,22 @@ blur_intensity = 0.0
 order = [ "default", "topbar" ]
 
     [bar.default]
-    background_opacity = 0.93999997898936272
+    background_opacity = 0.94
     center = [ "workspaces" ]
     concave_edge_corners = true
     end = [ "widget", "tray", "notifications", "network", "bluetooth", "volume", "brightness", "control-center" ]
-    font_weight = 700
+    font_weight = 600
     margin_edge = 0
     margin_ends = 0
     padding = 12
     position = "left"
     radius = 0
-    radius_bottom_right = 60
-    radius_top_right = 60
-    scale = 1.1000000089406967
-    start = [ "launcher", "recorder", "clipboard", "sysmon", "cat_2", "media", "audio_visualizer", "clock" ]
+    radius_bottom_right = 20
+    radius_top_right = 20
+    scale = 1.1
+    start = ["launcher", "clock", "cat_2", "media", "audio_visualizer", "recorder", "clipboard", "sysmon"]
     thickness = 42
-    widget_spacing = 15
+    widget_spacing = 12
 
     [bar.topbar]
     background_opacity = 0.95999997854232788
@@ -42,15 +42,17 @@ enabled = false
 [dock]
 active_monitor_only = true
 auto_hide = true
-background_opacity = 0.90999997965991497
+background_opacity = 0.9
 enabled = true
-icon_size = 31
+icon_size = 34
 launcher_position = "start"
-magnification_scale = 1.2500000037252903
-margin_edge = 4
+magnification_scale = 1.28
+margin_edge = 7
 reserve_space = false
 show_dots = true
 show_instance_count = false
+item_spacing = 7
+radius = 20
 
 [idle]
 behavior_order = [ "lock", "screen-off", "lock-and-suspend" ]
@@ -162,6 +164,13 @@ widget_order = [ "lockscreen-login-box@HDMI-A-1", "lockscreen-login-box@eDP-1", 
 
 [notification]
 layer = "overlay"
+width = 340
+offset_x = 16
+offset_y = 16
+border = false
+background_opacity = 0.95
+group_by_app = true
+max_visible = 3
 
 [plugin_settings."noctalia/translator"]
 target_lang = "cn"
@@ -197,7 +206,7 @@ enabled = [
 avatar_path = "/home/lanrhyme/图片/headportrait.png"
 button_borders = false
 card_borders = false
-corner_radius_scale = 2.0
+corner_radius_scale = 1.5
 font_family = "HarmonyOS Sans"
 input_borders = false
 popup_borders = false
@@ -210,16 +219,23 @@ telemetry_enabled = true
 
     [shell.launcher]
     app_grid = true
+    width = 720
+    search_position = "top"
+    categories = true
+    category_icons_only = true
 
     [shell.panel]
     borders = false
     launcher_placement = "attached"
+    control_center_placement = "attached"
+    shadow = true
+    transparency_mode = "glass"
 
     [shell.screen_corners]
     size = 16
 
     [shell.shadow]
-    alpha = 0.92999997921288013
+    alpha = 0.56
     direction = "down_right"
 
 [theme]
@@ -256,7 +272,7 @@ transition_on_startup = true
     wallpaper_scheme = "muted"
 
 [widget.audio_visualizer]
-bands = 46
+bands = 32
 mirrored = false
 
 [widget.bluetooth]
@@ -275,6 +291,7 @@ scale = 0.85000000000000009
 
 [widget.media]
 hide_when_no_media = true
+art_size = 22
 
 [widget.network]
 enabled = false
@@ -303,5 +320,19 @@ show_label = false
 type = "lanrhyme/micyou:widget"
 
 [widget.workspaces]
-active_pill_size = 2.75
+active_pill_size = 2.5
 show_labels = false
+[control_center]
+width = 656
+sidebar = "compact"
+show_avatar_border = false
+show_shortcut_labels = true
+
+[control_center.media]
+show_visualizer = true
+
+[osd]
+border = false
+background_opacity = 0.94
+offset_y = 16
+hide_delay_ms = 1150

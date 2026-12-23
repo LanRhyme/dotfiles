@@ -1,5 +1,5 @@
     window-rule {
-        geometry-corner-radius 8 // Set every window radius to 8
+        geometry-corner-radius 16
         clip-to-geometry true
     }
 
@@ -34,7 +34,19 @@
     }
 
     layer-rule {
-        match namespace="^noctalia-wallpaper*"
+        match namespace="^caelestia-overview-backdrop$"
         place-within-backdrop true
     }
 
+
+    window-rule {
+        match app-id="^caelestia-(clipboard|shelf|preview)$"
+        open-floating true
+        open-focused true
+        default-column-width {}
+        default-window-height {}
+    }
+    window-rule {
+        match app-id="^caelestia-shelf$"
+        default-floating-position x=34 y=38 relative-to="top-left"
+    }

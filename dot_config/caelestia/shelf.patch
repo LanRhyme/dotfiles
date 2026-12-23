@@ -1,0 +1,99 @@
+diff -urN base/modules/bar/components/OsIcon.qml after/modules/bar/components/OsIcon.qml
+--- base/modules/bar/components/OsIcon.qml	2026-12-16 22:22:58.243231545 +0800
++++ after/modules/bar/components/OsIcon.qml	2026-12-16 22:25:17.534440506 +0800
+@@ -1,4 +1,6 @@
+ import QtQuick
++import Quickshell
++import Quickshell.Io
+ import Caelestia.Config
+ import qs.components
+ import qs.components.effects
+@@ -11,16 +13,85 @@
+     implicitWidth: Math.round(Tokens.font.body.large.pointSize * 1.2)
+     implicitHeight: Math.round(Tokens.font.body.large.pointSize * 1.2)
+ 
++    readonly property list<string> shelfCommand: ["/usr/bin/python", "-B", Quickshell.env("HOME") + "/.config/caelestia/desk-tools.py", "shelf"]
++
++    function stash(urls: var): bool {
++        const files = Array.from(urls, u => u.toString()).filter(u => /^file:\/\/(localhost)?\//i.test(u))
++        if (!files.length) return false
++        const job = receiver.createObject(root, {payload: JSON.stringify(files)})
++        if (!job) return false
++        job.running = true
++        return true
++    }
++
++    Component {
++        id: receiver
++        Process {
++            required property string payload
++            command: [...root.shelfCommand, "--drop"]
++            stdinEnabled: true
++            onStarted: {
++                write(payload + "\n")
++                payload = ""
++                stdinEnabled = false
++            }
++            onExited: destroy()
++        }
++    }
++
+     MouseArea {
+         anchors.fill: parent
++        anchors.margins: -5
++        acceptedButtons: Qt.LeftButton | Qt.RightButton
+         cursorShape: Qt.PointingHandCursor
+-        onClicked: {
+-            const screenState = ShellState.forActive();
+-            screenState.launcher = !screenState.launcher;
++        onClicked: event => root.activate(event.button)
++    }
++
++    function activate(button: int): void {
++        if (button === Qt.RightButton) {
++            Quickshell.execDetached([...root.shelfCommand])
++            return
++        }
++        const screenState = ShellState.forActive()
++        screenState.launcher = !screenState.launcher
++    }
++
++    DropArea {
++        id: targetArea
++        anchors.fill: parent
++        anchors.margins: -10
++        onEntered: event => {
++            if (event.hasUrls && (event.supportedActions & Qt.CopyAction))
++                event.accept(Qt.CopyAction)
++            else
++                event.accepted = false
++        }
++        onPositionChanged: event => {
++            if (event.supportedActions & Qt.CopyAction) event.accept(Qt.CopyAction)
++        }
++        onDropped: event => {
++            if ((event.supportedActions & Qt.CopyAction) && root.stash(event.urls))
++                event.accept(Qt.CopyAction)
++            else
++                event.accepted = false
++        }
++        Rectangle {
++            anchors.centerIn: parent
++            width: root.width + 14
++            height: width
++            radius: width / 2
++            color: Colours.palette.m3primaryContainer
++            visible: targetArea.containsDrag
++            MaterialIcon {
++                anchors.centerIn: parent
++                text: "create_new_folder"
++                color: Colours.palette.m3onPrimaryContainer
++            }
+         }
+     }
+ 
+     Loader {
++        visible: !targetArea.containsDrag
+         asynchronous: true
+         anchors.centerIn: parent
+         sourceComponent: SysInfo.isDefaultLogo ? caelestiaLogo : distroIcon

@@ -1,0 +1,56 @@
+diff --git a/src/config/schema.mjs b/src/config/schema.mjs
+index 642a2aa..7a0287c 100644
+--- a/src/config/schema.mjs
++++ b/src/config/schema.mjs
+@@ -238,6 +238,10 @@ export function normalizeConfig(raw) {
+     sidebarGlowMode: pickEnum(src.sidebarGlowMode, SIDEBAR_GLOW_MODES, def.sidebarGlowMode),
+     sidebarGlowColor: sanitizeHexColor(src.sidebarGlowColor, def.sidebarGlowColor),
+     sidebarGlowColor2: sanitizeHexColor(src.sidebarGlowColor2, def.sidebarGlowColor2),
++    // Local Morandi palette. Never pass arbitrary CSS from settings.
++    ...(src.morandi && {morandi: Object.fromEntries(
++      ['bg','side','card','ink','tint','gold','rose','foam'].map(key =>
++        [key, sanitizeHexColor(src.morandi[key], '')]))}),
+     composerGlowSpeed: clampInt(src.composerGlowSpeed, 0, 100, def.composerGlowSpeed),
+     composerGlowSize: clampInt(src.composerGlowSize, 1, 6, def.composerGlowSize),
+     deepSleep: src.deepSleep !== false,
+diff --git a/src/runtime/runtime-entry.js b/src/runtime/runtime-entry.js
+index 9f344c5..6240849 100644
+--- a/src/runtime/runtime-entry.js
++++ b/src/runtime/runtime-entry.js
+@@ -151,6 +151,11 @@ function applyAll(refreshDock = true) {
+   styleVar('ui-font', config.uiFont);
+   styleVar('code-font', config.codeFont);
+   styleVar('intensity', config.intensity / 100);
++  for (const key of ['bg','side','card','ink','tint','gold','rose','foam']) {
++    const value = config.morandi?.[key];
++    if (/^#[0-9a-f]{6}$/i.test(value)) styleVar('morandi-' + key, value);
++    else de.style.removeProperty('--codex-prism-morandi-' + key);
++  }
+   styleVar('sidebar-glow-c1', hexColor(config.sidebarGlowColor, '#64bef2'));
+   styleVar('sidebar-glow-c2', hexColor(config.sidebarGlowColor2, '#e9b65f'));
+   styleVar('rim-speed', (rimSec || 3.6) + 's');
+diff --git a/src/runtime/theme-styles.css b/src/runtime/theme-styles.css
+index 3072af1..896fe1a 100644
+--- a/src/runtime/theme-styles.css
++++ b/src/runtime/theme-styles.css
+@@ -978,3 +978,20 @@ html[data-codex-prism-perf-mode="performance"][data-codex-prism-sidebar-glow="1"
+     box-shadow:0 0 6px color-mix(in srgb,var(--cp-glow-b) 65%,transparent);
+   }
+ }
++
++/* Local Morandi colours for Charcoal, leaving other presets selectable. */
++html[data-codex-prism-enabled="1"][data-codex-prism-skin="warm"] {
++  --cp-bg: var(--codex-prism-morandi-bg,#141413);
++  --cp-side: var(--codex-prism-morandi-side,#10100f);
++  --cp-card: var(--codex-prism-morandi-card,#201f1c);
++  --cp-ink: var(--codex-prism-morandi-ink,#f5f0e6);
++  --cp-glow-a: var(--codex-prism-morandi-gold,#f7d9a8);
++  --cp-glow-b: var(--codex-prism-morandi-tint,#eeb884);
++  --cp-glow-c: var(--codex-prism-morandi-rose,#de9377);
++  --cp-glow-d: var(--codex-prism-morandi-foam,#c77261);
++  --cp-edge: linear-gradient(90deg,var(--cp-glow-a),var(--cp-glow-c),var(--cp-glow-d));
++  --cp-line: color-mix(in srgb,var(--cp-ink) 12%,transparent);
++}
++html[data-codex-prism-enabled="1"][data-codex-prism-skin="warm"][data-codex-prism-accent="follow"] {
++  --cp-tint: var(--codex-prism-morandi-tint,#efb77b);
++}

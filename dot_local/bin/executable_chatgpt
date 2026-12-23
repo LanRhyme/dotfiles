@@ -1,4 +1,10 @@
 #!/bin/sh
+# Start the per-user Prism daemon only when using this launcher.
+if [ -r "$HOME/.local/opt/codex-prism-plus/bin/codex-prism.mjs" ] &&
+   [ -f "$HOME/.codex-prism/config.json" ] &&
+   /usr/bin/systemctl --user start codex-prism-plus.service; then
+    set -- --remote-debugging-address=127.0.0.1 --remote-debugging-port=0 "$@"
+fi
 # Choose the GPU only at launch. Keep the existing Chromium flags.
 if [ "$(cat /sys/class/power_supply/AC/online 2>/dev/null)" = 1 ]; then
     exec /usr/bin/prime-run /usr/bin/chatgpt "$@"

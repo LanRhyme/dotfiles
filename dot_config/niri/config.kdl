@@ -28,38 +28,13 @@ input {
 	}
 }
 
+// 所有窗口保留应用自身的不透明度，关闭合成器背景模糊
 window-rule {
-	match app-id=".*"
-	exclude app-id="org.kde.krita"
-	exclude app-id="steam"
-	// 游戏窗口必须在全局规则里 Exclude 掉, 规则是先匹配先生效, 后面补专属规则覆盖不了
-	exclude app-id="steam_app_.*"
-	exclude app-id="pbz[.]exe"
-	exclude app-id="OLGame.*"
-	exclude app-id=".*[Oo]utlast.*"
-	// Rhythm Doctor 原生 Linux 版, WM_CLASS 就是 "Rhythm Doctor" (不是 steam_app_*), 漏了就会被整屏模糊套住
-	exclude app-id="Rhythm Doctor"
-	opacity 0.98
-	draw-border-with-background false
-	background-effect {
-		blur true
-	}
-}
-
-window-rule {
-	match app-id="org.kde.krita"
-	opacity 1.0
-	background-effect {
-		blur false
-	}
-}
-
-window-rule {
-	match app-id="org.gnome.Loupe"
-	opacity 1.0
-	background-effect {
-		blur false
-	}
+    opacity 1.0
+    draw-border-with-background false
+    background-effect {
+        blur false
+    }
 }
 
 window-rule {
@@ -101,8 +76,7 @@ window-rule {
 	open-fullscreen true
 }
 
-// Steam 客户端与大屏界面: CEF 持续整窗重绘, 全局规则的整屏高斯模糊会逐帧压在核显上
-// 输赢区别: 不匹配这条时 app-id="steam" 落进全局 match app-id=".*" 的 opacity 0.98 + blur true
+// Steam 客户端与大屏界面保留直角
 window-rule {
 	match app-id="steam"
 	opacity 1.0
@@ -138,4 +112,3 @@ cursor {
     xcursor-theme "Bibata-Modern-Classic"
     xcursor-size 16
 }
-

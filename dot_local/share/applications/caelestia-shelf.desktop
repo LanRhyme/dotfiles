@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=文件暂存岛
+GenericName=File Shelf
+Comment=临时收纳文件，切换工作区后拖出复制
+Exec=/usr/bin/python -B /home/lanrhyme/.config/caelestia/desk-tools.py shelf
+Icon=folder-download
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=暂存;文件;拖放;收纳;shelf;drop;
+StartupWMClass=caelestia-shelf

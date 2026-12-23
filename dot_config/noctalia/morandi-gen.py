@@ -82,6 +82,7 @@ def generate_palette(c):
 
     h, s, l = hex_to_hsl(p["surface1"])
     p["fcitx5_bg"] = hsl_to_hex(h, s * 0.6, min(l, 20))
+    p["fcitx5_candidate"] = hsl_to_hex(h, s * 0.6, min(l, 16))
     p["fcitx5_bg_alt"] = hsl_to_hex(h, s * 0.5, min(l + 3, 22))
     ih, is_, il = hex_to_hsl(p["iris"])
     p["fcitx5_hl_bg"] = hsl_to_hex(ih, is_, min(il, 38))
@@ -487,7 +488,14 @@ layout {{
     }}
 }}
 recent-windows {{
+    open-delay-ms 85
+    previews {{
+        max-height 360
+        max-scale 0.42
+    }}
     highlight {{
+        padding 14
+        corner-radius 16
         active-color "{palette['iris']}"
         urgent-color "{palette['love']}"
     }}
@@ -538,9 +546,14 @@ def write_fcitx5(palette):
     bh, bs, bl = hex_to_hsl(bg)
     border = hsl_to_hex(bh, bs, min(bl + 5, 100))
 
-    panel_svg = f'''<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
-<rect width="40" height="40" rx="8" fill="{bg}" fill-opacity="0.85"/>
-<rect x="0.5" y="0.5" width="39" height="39" rx="8" stroke="{border}" stroke-opacity="1.0"/>
+    candidate = palette["fcitx5_candidate"]
+    ch, cs, cl = hex_to_hsl(candidate)
+    candidate_border = hsl_to_hex(ch, cs, min(cl + 5, 100))
+
+    def background_svg(fill, outline):
+        return f'''<svg width="40" height="40" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+<rect width="40" height="40" rx="8" fill="{fill}"/>
+<rect x="0.5" y="0.5" width="39" height="39" rx="8" stroke="{outline}" stroke-opacity="1.0"/>
 </svg>'''
 
     highlight_svg = f'''<svg width="42" height="42" viewBox="0 0 42 42" fill="none" xmlns="http://www.w3.org/2000/svg">
@@ -548,7 +561,8 @@ def write_fcitx5(palette):
 <path d="M5.21655 5.51948H1V1H5.21655V10.1667H1V31.8333H5.21655V41H1V36.8333H9.8V41H32.2V36.8333H41V41H36.5293V31.8333H41V10.1667H36.5293V1H41V5.51948H32.2V1H20.2H9.8V5.51948H5.21655Z" stroke="{pine}" stroke-width="2"/>
 </svg>'''
 
-    with open(theme_dir / "panel.svg", "w") as f: f.write(panel_svg)
+    (theme_dir / "panel.svg").write_text(background_svg(bg, border))
+    (theme_dir / "candidate.svg").write_text(background_svg(candidate, candidate_border))
     with open(theme_dir / "highlight.svg", "w") as f: f.write(highlight_svg)
 
     theme = f"""[Metadata]
@@ -562,7 +576,7 @@ NormalColor={palette['fcitx5_text']}
 HighlightColor={palette['fcitx5_hl_text']}
 HighlightBackgroundColor={pine}
 HighlightCandidateColor={pine}
-EnableBlur=True
+EnableBlur=False
 FullWidthHighlight=True
 PageButtonAlignment=Bottom
 
@@ -573,9 +587,9 @@ Top=2
 Bottom=2
 
 [InputPanel/Background]
-Image=panel.svg
-Color={bg}
-BorderColor={border}
+Image=candidate.svg
+Color={candidate}
+BorderColor={candidate_border}
 BorderWidth=0
 
 [InputPanel/Background/Margin]
@@ -586,8 +600,8 @@ Bottom=12
 
 [InputPanel/Highlight]
 Image=highlight.svg
-Color={bg}
-BorderColor={border}00
+Color={candidate}
+BorderColor={candidate_border}00
 BorderWidth=0
 Gravity="Top Left"
 
@@ -2613,6 +2627,214 @@ $shadowColor = rgba({mantle_hex}70)
     with open(colors_file, "w", encoding="utf-8") as f:
         f.write(content)
 
+def write_noctalia(palette, path):
+    """Apply an explicit layout preset to a TOML file, keeping plugins and wallpaper state."""
+    import tomlkit
+    doc = tomlkit.parse(path.read_text())
+    def update(section, **values):
+        table = doc
+        for key in section.split("."):
+            if key not in table:
+                table.add(key, tomlkit.table())
+            table = table[key]
+        for key, value in values.items():
+            table[key] = value
+
+    # Keep the native muted wallpaper roles. Slightly denser glass on light backgrounds.
+    dark = hex_to_hsl(palette["base"])[2] < 50
+    update("bar.default", position="left", margin_edge=0, margin_ends=0,
+           thickness=42, padding=12, widget_spacing=12, scale=1.1,
+           font_weight=600, concave_edge_corners=True, radius=0,
+           radius_top_right=20, radius_bottom_right=20,
+           background_opacity=0.94 if dark else 0.97,
+           start=["launcher", "clock", "cat_2", "media", "audio_visualizer",
+                  "recorder", "clipboard", "sysmon"])
+    update("widget.workspaces", active_pill_size=2.5)
+    update("widget.audio_visualizer", bands=32)
+    update("widget.media", art_size=22)
+    update("dock", icon_size=34, item_spacing=7, margin_edge=7, radius=20,
+           magnification_scale=1.28, background_opacity=0.9 if dark else 0.95)
+    update("shell", font_family="HarmonyOS Sans", corner_radius_scale=1.5)
+    update("shell.launcher", app_grid=True, width=720, search_position="top",
+           categories=True, category_icons_only=True)
+    update("shell.panel", launcher_placement="attached", control_center_placement="attached",
+           borders=False, shadow=True, transparency_mode="glass")
+    update("shell.shadow", alpha=0.56)
+    update("control_center", width=656, sidebar="compact", show_avatar_border=False,
+           show_shortcut_labels=True)
+    update("control_center.media", show_visualizer=True)
+    update("notification", width=340, offset_x=16, offset_y=16, border=False,
+           background_opacity=0.95, group_by_app=True, max_visible=3)
+    update("osd", border=False, background_opacity=0.94, offset_y=16, hide_delay_ms=1150)
+    result = tomlkit.dumps(doc)
+    tomlkit.parse(result)
+    path.write_text(result)
+
+
+def apply_dms_classic():
+    """Explicit preset only. Wallpaper changes must preserve live UI edits."""
+    path = Path.home() / ".config/dms/settings.json"
+    settings = json.loads(path.read_text())
+    bar = next(b for b in settings["barConfigs"] if b.get("id") == "default")
+    def widget_id(item):
+        return item if isinstance(item, str) else item["id"]
+    bar["leftWidgets"] = [item for item in bar["leftWidgets"]
+                          if widget_id(item) not in ("cpuUsage", "memUsage")]
+    bar.update(position=2, spacing=0, innerPadding=6, barInsetPadding=4,
+               widgetPadding=3, iconScale=1.0, fontScale=1.0,
+               squareCorners=False, borderEnabled=False, gothCornersEnabled=True,
+               gothCornerRadiusOverride=True, gothCornerRadiusValue=16,
+               followInterfaceStyle=False, transparency=0.92, hoverPopoutDelay=120)
+    settings.update(interfaceStyle="classic", density="comfortable",
+                    radiusMode="fixed", fixedRadius=16, frameEnabled=False,
+                    animationDuration=250, syncComponentAnimationSpeeds=False,
+                    popoutAnimationDuration=280, modalAnimationDuration=350)
+    tmp = path.with_suffix(".classic.tmp")
+    tmp.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
+    tmp.chmod(path.stat().st_mode & 0o777)
+    tmp.replace(path)
+
+
+def write_dms(palette):
+    """Dux Shell watches this custom theme and reloads it on changes."""
+    folder = Path.home() / ".config/dms"
+    if not folder.is_dir():
+        return
+    primary = blend(palette["iris"], palette["text"], 0.48)
+    theme = {
+        "name": "Morandi", "primary": primary, "primaryText": palette["mantle"],
+        "primaryContainer": blend(palette["base"], palette["iris"], 0.45),
+        "secondary": blend(palette["foam"], palette["text"], 0.45),
+        "tertiary": blend(palette["rose"], palette["text"], 0.45),
+        "surface": palette["base"], "surfaceText": palette["text"],
+        "surfaceVariant": palette["surface0"], "surfaceVariantText": palette["subtext0"],
+        "surfaceTint": primary, "background": palette["base"], "backgroundText": palette["text"],
+        "outline": palette["overlay1"], "surfaceContainerLowest": palette["mantle"],
+        "surfaceContainerLow": blend(palette["base"], palette["surface0"], 0.18),
+        "surfaceContainer": blend(palette["base"], palette["surface0"], 0.35),
+        "surfaceContainerHigh": blend(palette["base"], palette["surface0"], 0.64),
+        "surfaceContainerHighest": palette["surface0"],
+    }
+    output = folder / "morandi.json"
+    text = json.dumps(theme, indent=2) + "\n"
+    if not output.exists() or output.read_text() != text:
+        temp = output.with_suffix(".json.tmp")
+        temp.write_text(text)
+        temp.replace(output)
+
+
+def watch_dms():
+    from gi.repository import Gio, GLib
+    state = Path.home() / ".local/state/dms/session.json"
+    stamp = state.with_name("morandi-wallpaper")
+    def refresh():
+        try:
+            data = json.loads(state.read_text())
+            wallpaper = data.get("wallpaperPath", "")
+            if not wallpaper or not Path(wallpaper).is_file():
+                return False
+            if stamp.exists() and stamp.read_text().strip() == wallpaper:
+                return False
+            tmp = NOCTALIA_COLORS.with_suffix(".dms.tmp.json")
+            subprocess.run(["noctalia", "theme", wallpaper, "--scheme", "muted", "-o", str(tmp)], check=True)
+            generate_palette(json.loads(tmp.read_text()))
+            tmp.replace(NOCTALIA_COLORS)
+            subprocess.run([sys.executable, __file__, "--wallpaper", wallpaper], check=True)
+            stamp.write_text(wallpaper)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+            print(f"DMS wallpaper sync failed: {error}", file=sys.stderr, flush=True)
+        return False
+    pending = None
+    def update():
+        nonlocal pending
+        pending = None
+        return refresh()
+    def changed(monitor, file, other, event):
+        nonlocal pending
+        if any(item and item.get_basename() == state.name for item in (file, other)):
+            if pending is not None:
+                GLib.source_remove(pending)
+            pending = GLib.timeout_add(800, update)
+    monitor = Gio.File.new_for_path(str(state.parent)).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+    monitor.connect("changed", changed)
+    refresh()
+    # DMS waits for niri's ConfigLoaded event before swapping frame surfaces.
+    # Keep our own layout, and acknowledge only a stalled frame change.
+    settings = Path.home() / ".config/dms/settings.json"
+    def check_frame(remaining):
+        try:
+            expected = json.loads(settings.read_text()).get("frameEnabled", False)
+            layers = json.loads(subprocess.check_output(["niri", "msg", "-j", "layers"], timeout=2))
+            names = {row["namespace"] for row in layers}
+            if not ({"dms:frame", "dms:bar"} & names) or ("dms:frame" in names) == expected:
+                return False
+            subprocess.run(["niri", "validate"], check=True, timeout=4)
+            subprocess.run(["niri", "msg", "action", "load-config-file"], check=True, timeout=4)
+            if remaining:
+                GLib.timeout_add(1000, check_frame, remaining - 1)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            print(f"DMS frame sync failed: {error}", file=sys.stderr, flush=True)
+        return False
+    def frame_mode():
+        try:
+            return json.loads(settings.read_text()).get("frameEnabled", False)
+        except (OSError, ValueError):
+            return None
+    last_mode = frame_mode()
+    def settings_changed(monitor, file, other, event):
+        nonlocal last_mode
+        if not any(item and item.get_basename() == settings.name for item in (file, other)):
+            return
+        mode = frame_mode()
+        if mode is not None and mode != last_mode:
+            last_mode = mode
+            GLib.timeout_add(900, check_frame, 1)
+    bar_monitor = Gio.File.new_for_path(str(settings.parent)).monitor_directory(Gio.FileMonitorFlags.WATCH_MOVES, None)
+    bar_monitor.connect("changed", settings_changed)
+    GLib.timeout_add(2000, check_frame, 1)
+    GLib.MainLoop().run()
+
+
+def write_caelestia_tools(palette, dest=None):
+    roles = ["surface", "onSurface", "onSurfaceVariant", "primary", "onPrimary",
+             "surfaceContainerHigh", "secondaryContainer", "onSecondaryContainer",
+             "surfaceContainerLow", "outlineVariant", "tertiary", "primaryContainer"]
+    keys = ["base", "ink", "soft", "accent", "onAccent", "box", "selected", "onSelected", "tile", "line", "mint", "folder"]
+    path = dest or Path.home() / ".config/caelestia/tools-theme.json"
+    path.write_text(json.dumps({k: [role, palette[role]] for k, role in zip(keys, roles)}, indent=2) + "\n")
+
+
+def write_caelestia_island(palette, root):
+    """Resolve live island roles for both the current palette and future previews."""
+    path = root / "modules/island/ActivityIsland.qml"
+    source = path.read_text()
+    result = source
+    for key, role, fallback in (("ink", "onSurface", "onBackground"),
+                                ("surface", "surface", "surface"),
+                                ("accent", "primary", "onSurface")):
+        chosen = role if palette.get(role) else fallback
+        palette_name = "tPalette" if key == "surface" else "palette"
+        prefix = "    readonly property color " + key + ": Colours." + palette_name + ".m3"
+        result, n = re.subn(r"(?m)^" + re.escape(prefix) + r"\w+$", prefix + chosen, result)
+        if n != 1:
+            raise ValueError("Unexpected Caelestia island palette")
+    if result != source:
+        path.write_text(result)
+
+
+def write_caelestia_clock(palette, root):
+    """Use a live theme binding so previews and wallpaper changes update both rows."""
+    path = root / "modules/bar/components/Clock.qml"
+    source = path.read_text()
+    role = "onSurface" if palette.get("onSurface") else "onBackground"
+    pattern = r"(?m)^    readonly property color colour: Colours\.palette\.m3\w+$"
+    result, count = re.subn(pattern, "    readonly property color colour: Colours.palette.m3" + role, source)
+    if count != 1:
+        raise ValueError("Unexpected Caelestia clock layout")
+    if result != source:
+        path.write_text(result)
+
+
 def write_caelestia_backdrop(palette, root):
     """Tint only the cached overview backdrop with the live wallpaper palette."""
     target = root / "modules/background/Background.qml"
@@ -2641,6 +2863,133 @@ def write_caelestia_backdrop(palette, root):
     result = source[:start] + overlay + source[end:]
     if result != source:
         target.write_text(result)
+
+
+def write_caelestia_icon_dot(palette, root):
+    """Generate the shared launcher fallback with a live Material colour binding."""
+    target = root / "components/AppIconOrDot.qml"
+    role = "primary" if palette.get("primary") else "onSurface"
+    component = """import QtQuick
+import Quickshell
+import Quickshell.Widgets
+import qs.services
+
+IconImage {
+    id: icon
+    required property string iconName
+    readonly property bool missing: status === Image.Null || status === Image.Error
+    source: {
+        const name = iconName.trim()
+        if (!name || name === "image-missing" || name === "image-missing-symbolic" || name === "undefined")
+            return ""
+        if (name.startsWith("/") || name.startsWith("file:"))
+            return Qt.resolvedUrl(name)
+        return Quickshell.iconPath(name, true)
+    }
+
+    Rectangle {
+        visible: icon.missing
+        anchors.centerIn: parent
+        width: Math.max(5, Math.min(12, Math.round(icon.actualSize * 0.23)))
+        height: width
+        radius: width / 2
+        color: Colours.palette.m3ROLE
+    }
+}
+""".replace("m3ROLE", "m3" + role)
+    if not target.exists() or target.read_text() != component:
+        target.write_text(component)
+
+
+def write_caelestia_power(palette):
+    """Bind only the bar icon to the live primary colour, including previews."""
+    path = Path.home() / ".local/opt/caelestia-niri/run/modules/bar/components/Power.qml"
+    if not path.exists():
+        return
+    source = path.read_text()
+    role = "primary" if palette.get("primary") else "onSurface"
+    binding = "color: Colours.palette.m3" + role
+    if binding in source:
+        return
+    old = "color: Colours.palette.m3error"
+    if source.count(old) != 1 or 'text: "power_settings_new"' not in source:
+        raise ValueError("Unexpected Caelestia Power.qml, keeping it unchanged")
+    path.write_text(source.replace(old, binding))
+
+
+def write_prism_plus(palette):
+    """Update only the Prism fields owned by the wallpaper theme."""
+    import tempfile
+    path = Path.home() / ".codex-prism/config.json"
+    if not path.is_file() or path.is_symlink():
+        return
+    try:
+        original = path.read_bytes()
+        cfg = json.loads(original)
+        if not isinstance(cfg, dict):
+            raise ValueError("invalid Prism settings")
+        accent = palette["iris"]
+        fields = dict(bg=palette["base"], side=palette["mantle"],
+                      card=blend(palette["base"], palette["surface0"], .46),
+                      ink=palette["text"], tint=accent, gold=palette["gold"],
+                      rose=palette["rose"], foam=palette["foam"])
+        if not all(re.fullmatch(r"#[0-9a-fA-F]{6}", c) for c in fields.values()):
+            raise ValueError("invalid Prism colour")
+        if "morandi" not in cfg:
+            cfg.update(language="zh-CN", motionLevel="reduced", autoCheckUpdates=False,
+                       liquidGlass=False, dotBackground=False, autoTint=False,
+                       sidebarGlowMode="custom", darkPalette="warm")
+        cfg.update(morandi=fields, sidebarGlowColor=accent, sidebarGlowColor2=palette["rose"])
+        data = (json.dumps(cfg, ensure_ascii=False, indent=2) + "\n").encode()
+        if data == original:
+            return
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            tmp = Path(out.name)
+            out.write(data)
+        try:
+            if path.read_bytes() == original:
+                tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    except (OSError, ValueError) as exc:
+        print(f"Prism Plus: {exc}", file=sys.stderr)
+
+
+def prism_from_caelestia(values):
+    colors = {re.sub(r"(?<!^)([A-Z])", r"_\1", k).lower(): "#" + v.lstrip("#")
+              for k, v in values.items() if isinstance(v, str)}
+    required = {"surface", "on_surface", "surface_variant", "primary", "secondary",
+                "tertiary", "outline", "error", "surface_container_lowest"}
+    if not required <= colors.keys():
+        return
+    palette = generate_palette(colors)
+    palette.update(base=colors["surface"], text=colors["on_surface"],
+                   mantle=colors["surface_container_lowest"], surface0=colors["surface_variant"])
+    write_prism_plus(palette)
+
+
+def write_caelestia(palette, colors):
+    """Only update the Caelestia shell, leaving system theme appliers disabled."""
+    target = Path.home() / ".local/state/caelestia/scheme.json"
+    if os.environ.get("SCHEME_COLOURS"):
+        scheme = json.loads(target.read_text())
+        if scheme["mode"] != "dark" or scheme["name"] != "dynamic":
+            return
+        colors = {re.sub(r"(?<!^)([A-Z])", r"_\1", k).lower(): "#" + v.lstrip("#")
+                  for k, v in json.loads(os.environ["SCHEME_COLOURS"]).items()}
+        palette = generate_palette(colors)
+    else:
+        source = next(Path("/usr/lib").glob("python*/site-packages/caelestia/data/schemes/caelestia/default/dark.txt"))
+        scheme = dict(name="dynamic", flavour="default", mode="dark", variant="tonalspot",
+                      colours=dict(line.split() for line in source.read_text().splitlines() if line.strip()))
+    values = scheme["colours"]
+    apply_caelestia_palette(values, palette, colors)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix(".morandi.tmp")
+    temp.write_text(json.dumps(scheme, indent=2) + "\n")
+    temp.replace(target)
+    prism_from_caelestia(values)
+    write_nautilus(values)
 
 
 def write_nautilus(palette=None):
@@ -2742,6 +3091,8 @@ def write_caelestia_selection(selection):
                         continue
                     if selection:
                         Scheme(dict(name=name, flavour=flavour, mode=mode, variant=variant, colours=values)).save()
+                        if mode == "dark":
+                            prism_from_caelestia(values)
                         write_nautilus(values)
                         return
                     options.append(dict(key=key, colors=swatches))
@@ -2753,20 +3104,62 @@ def write_caelestia_selection(selection):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--prism-only", action="store_true")
     parser.add_argument("--wallpaper", help="Path to current wallpaper for limine sync")
     parser.add_argument("--caelestia-catalog", action="store_true")
     parser.add_argument("--caelestia-apply", nargs=4)
+    parser.add_argument("--caelestia-tools", action="store_true")
+    parser.add_argument("--caelestia-island", action="store_true")
+    parser.add_argument("--caelestia-clock", action="store_true")
     parser.add_argument("--caelestia-backdrop", action="store_true")
+    parser.add_argument("--caelestia-icon-dot", action="store_true")
+    parser.add_argument("--caelestia-power-only", action="store_true")
+    parser.add_argument("--caelestia-only", action="store_true")
+    parser.add_argument("--dms-only", action="store_true")
+    parser.add_argument("--watch-dms", action="store_true")
+    parser.add_argument("--dms-classic", action="store_true", help="Apply the left-edge DMS Classic preset once")
+    parser.add_argument("--noctalia-preset", type=Path, metavar="TOML",
+                        help="Apply the left bar and panel preset once to a Noctalia settings file")
     parser.add_argument("--nautilus-only", action="store_true")
     args = parser.parse_args()
     if args.nautilus_only:
         return write_nautilus()
     if args.caelestia_catalog or args.caelestia_apply:
         return write_caelestia_selection(args.caelestia_apply)
+    if args.caelestia_tools:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        return write_caelestia_tools(json.loads(scheme.read_text())["colours"])
+    if args.caelestia_island:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        return write_caelestia_island(json.loads(scheme.read_text())["colours"],
+                                     Path.home() / ".local/opt/caelestia-niri/run")
+    if args.caelestia_clock:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        return write_caelestia_clock(json.loads(scheme.read_text())["colours"],
+                                    Path.home() / ".local/opt/caelestia-niri/run")
     if args.caelestia_backdrop:
         scheme = Path.home() / ".local/state/caelestia/scheme.json"
         return write_caelestia_backdrop(json.loads(scheme.read_text())["colours"],
                                         Path.home() / ".local/opt/caelestia-niri/run")
+    if args.caelestia_icon_dot:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        return write_caelestia_icon_dot(json.loads(scheme.read_text())["colours"],
+                                       Path.home() / ".local/opt/caelestia-niri/run")
+    if args.caelestia_power_only:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        return write_caelestia_power(json.loads(scheme.read_text())["colours"])
+    if args.dms_classic:
+        apply_dms_classic()
+        args.dms_only = True
+    if args.watch_dms:
+        return watch_dms()
+
+    if args.prism_only:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        if scheme.exists():
+            current = json.loads(scheme.read_text())
+            if current["mode"] == "dark":
+                return prism_from_caelestia(current["colours"])
 
     if not NOCTALIA_COLORS.exists():
         print(f"Error: {NOCTALIA_COLORS} not found")
@@ -2776,6 +3169,18 @@ def main():
         colors = json.load(f)
 
     palette = generate_palette(colors)
+    if args.prism_only:
+        return write_prism_plus(palette)
+    if args.caelestia_only:
+        return write_caelestia(palette, colors)
+    if args.noctalia_preset:
+        return write_noctalia(palette, args.noctalia_preset)
+    if args.dms_only or (Path.home() / ".local/state/dms/session.json").exists() and subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", "dms.service"]).returncode == 0:
+        write_dms(palette)
+    if args.dms_only:
+        return
+    write_prism_plus(palette)
     write_niri(palette)
     write_hyprland(palette)
     write_mango(palette)

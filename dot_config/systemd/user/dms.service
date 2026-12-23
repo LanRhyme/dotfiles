@@ -1,0 +1,27 @@
+[Unit]
+Description=Dux Modular Shell (DMS)
+PartOf=graphical-session.target
+After=graphical-session.target
+Wants=dms-morandi.service
+Requisite=graphical-session.target
+# Readiness waits for the tray host, so tray apps ordered after tray.target find it.
+Before=tray.target
+
+[Service]
+Type=notify
+BusName=org.freedesktop.Notifications
+NotifyAccess=main
+Environment=QS_DISABLE_CRASH_HANDLER=1
+ExecStartPre=/usr/bin/python -B %h/.config/noctalia/morandi-gen.py --dms-only
+ExecStart=%h/.local/bin/dms run --session
+ExecReload=/bin/kill -USR1 $MAINPID
+LimitNOFILE=16384:infinity
+Restart=on-failure
+RestartForceExitStatus=TEMPFAIL
+SuccessExitStatus=TEMPFAIL
+RestartSec=1.23
+TimeoutStartSec=90s
+TimeoutStopSec=10
+
+[Install]
+WantedBy=graphical-session.target

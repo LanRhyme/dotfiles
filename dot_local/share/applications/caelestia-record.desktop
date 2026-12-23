@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=录屏
+GenericName=屏幕录制
+Comment=录制全屏或选定区域，可选系统声音和麦克风
+Exec=/usr/bin/qs -p /home/lanrhyme/.local/opt/caelestia-niri/run ipc call drawers toggle utilities
+Icon=media-record
+Terminal=false
+Categories=AudioVideo;Recorder;
+Keywords=录制;record;screen;luping;

@@ -1,0 +1,9 @@
+[Unit]
+Description=Sync Morandi colors on Dux wallpaper changes
+PartOf=dms.service
+After=dms.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/python -B %h/.config/noctalia/morandi-gen.py --watch-dms
+Restart=on-failure
+RestartSec=10

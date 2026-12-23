@@ -1,6 +1,6 @@
 diff -ur base/modules/background/Background.qml after/modules/background/Background.qml
 --- base/modules/background/Background.qml	2026-12-16 20:08:31.060424934 +0800
-+++ after/modules/background/Background.qml	2026-12-16 20:47:33.505155282 +0800
++++ after/modules/background/Background.qml	2026-12-16 21:11:44.779101208 +0800
 @@ -1,6 +1,7 @@
  pragma ComponentBehavior: Bound
  
@@ -69,9 +69,348 @@ diff -ur base/modules/background/Background.qml after/modules/background/Backgro
          ShellState.ComponentRef {
              screen: win.screen
              slot: "background"
+diff -ur base/modules/bar/Bar.qml after/modules/bar/Bar.qml
+--- base/modules/bar/Bar.qml	2026-12-16 20:41:28.676608996 +0800
++++ after/modules/bar/Bar.qml	2026-12-16 21:12:16.477815110 +0800
+@@ -9,6 +9,7 @@
+ import qs.components
+ import qs.services
+ import qs.modules.bar.popouts as BarPopouts
++import qs.modules.nexus as NexusUi
+ 
+ ColumnLayout {
+     id: root
+@@ -19,6 +20,21 @@
+     required property bool fullscreen
+     readonly property int vPadding: Tokens.padding.large
+ 
++    // Balance unequal top and bottom groups around the centre clock.
++    function spacerHeight(index: int): real {
++        const entries = Array.from(root.children).filter(c => c instanceof EntryWrapper)
++        const clock = entries.find(c => c.entryId === "clock")
++        if (!clock || Math.abs(clock.index - index) !== 1
++                || entries.filter(c => c.entryId === "spacer").length !== 2)
++            return 0
++        let space = (root.height - clock.implicitHeight) / 2 - root.vPadding - root.spacing
++        for (const c of entries) {
++            if (index < clock.index ? c.index < index : c.index > index)
++                space -= c.implicitHeight + root.spacing
++        }
++        return Math.max(0, space)
++    }
++
+     function closeTray(): void {
+         if (!Config.bar.tray.compact)
+             return;
+@@ -121,6 +137,7 @@
+                 roleValue: "spacer"
+                 delegate: EntryWrapper {
+                     Layout.fillHeight: true
++                    Layout.preferredHeight: root.spacerHeight(index)
+                 }
+             }
+             DelegateChoice {
+@@ -190,9 +207,31 @@
+             DelegateChoice {
+                 roleValue: "power"
+                 delegate: EntryWrapper {
+-                    Power {
+-                        objectName: "taskbarPowerButton"
+-                        screenState: root.screenState
++                    Column {
++                        spacing: Tokens.spacing.medium
++                        Item {
++                            objectName: "taskbarSettingsButton"
++                            width: powerButton.implicitWidth
++                            height: powerButton.implicitHeight
++                            StateLayer {
++                                anchors.fill: undefined
++                                anchors.centerIn: parent
++                                implicitWidth: implicitHeight
++                                implicitHeight: parent.height + Tokens.padding.small
++                                radius: Tokens.rounding.full
++                                onClicked: NexusUi.WindowFactory.create()
++                            }
++                            MaterialIcon {
++                                anchors.centerIn: parent
++                                text: "settings"
++                                fontStyle: Tokens.font.icon.builders.small.weight(Font.Bold).build()
++                            }
++                        }
++                        Power {
++                            id: powerButton
++                            objectName: "taskbarPowerButton"
++                            screenState: root.screenState
++                        }
+                     }
+                 }
+             }
+diff -ur base/modules/bar/components/Clock.qml after/modules/bar/components/Clock.qml
+--- base/modules/bar/components/Clock.qml	2026-12-16 21:11:44.791322201 +0800
++++ after/modules/bar/components/Clock.qml	2026-12-16 21:17:44.529522635 +0800
+@@ -10,14 +10,32 @@
+ StyledRect {
+     id: root
+ 
+-    readonly property color colour: Colours.palette.m3tertiary
++    readonly property color colour: Colours.palette.m3onSurface
+     readonly property int padding: Config.bar.clock.background ? Tokens.padding.medium : Tokens.padding.extraSmall
+     readonly property var font: Tokens.font.body.builders.small.scale(1.1)
+ 
+-    function fontFor(text: string, metricWidth: int): font {
+-        // We don't count seconds for the max width because it changes too often
+-        const scale = text === "11" ? 1.15 : Math.min(1.05, Math.max(hourMetrics.width, minMetrics.width) / metricWidth);
+-        return root.font.width(scale * 100).letterSpacing(scale).build();
++    // Nyxuri standard vertical rail: size each pair against the wider row.
++    readonly property int baseSize: 22
++    readonly property real widest: Math.max(hourMetrics.width, minuteMetrics.width, 1)
++    readonly property real fit: Math.min(1, Math.min(34, implicitWidth) / widest)
++    readonly property font railFont: Qt.font({
++        family: "Noto Sans", pixelSize: baseSize, weight: Font.DemiBold
++    })
++
++    TextMetrics { id: hourMetrics; font: root.railFont; text: Time.hourStr }
++    TextMetrics { id: minuteMetrics; font: root.railFont; text: Time.minuteStr }
++
++    component ClockDigits: Text {
++        required property real measuredWidth
++        Layout.alignment: Qt.AlignHCenter
++        readonly property real lineScale: text === "11" ? 1.15 : Math.min(1.05, root.widest / Math.max(1, measuredWidth))
++        renderType: Text.NativeRendering
++        verticalAlignment: Text.AlignVCenter
++        font.family: root.railFont.family
++        font.weight: Font.DemiBold
++        font.pixelSize: root.baseSize * root.fit * lineScale
++        font.features: ({ "tnum": 1 })
++        color: root.colour
+     }
+ 
+     implicitWidth: Tokens.sizes.bar.innerWidth
+@@ -79,33 +97,17 @@
+             }
+         }
+ 
+-        StyledText {
+-            Layout.alignment: Qt.AlignHCenter
++        ClockDigits {
++            objectName: "railHour"
+             text: Time.hourStr
+-            font: root.fontFor(text, hourMetrics.width)
+-            color: root.colour
+-
+-            TextMetrics {
+-                id: hourMetrics
+-
+-                font: root.font.build()
+-                text: Time.hourStr
+-            }
++            measuredWidth: hourMetrics.width
+         }
+ 
+-        StyledText {
+-            Layout.topMargin: -parent.spacing - 4
+-            Layout.alignment: Qt.AlignHCenter
++        ClockDigits {
++            objectName: "railMinute"
++            Layout.topMargin: 2 - layout.spacing
+             text: Time.minuteStr
+-            font: root.fontFor(text, minMetrics.width)
+-            color: root.colour
+-
+-            TextMetrics {
+-                id: minMetrics
+-
+-                font: root.font.build()
+-                text: Time.minuteStr
+-            }
++            measuredWidth: minuteMetrics.width
+         }
+ 
+         Loader {
+@@ -117,15 +119,8 @@
+ 
+             sourceComponent: StyledText {
+                 text: Time.format("ss")
+-                font: root.fontFor(text, secMetrics.width)
++                font: root.font.build()
+                 color: root.colour
+-
+-                TextMetrics {
+-                    id: secMetrics
+-
+-                    font: root.font.build()
+-                    text: Time.format("ss")
+-                }
+             }
+         }
+ 
+diff -ur base/modules/bar/popouts/Calendar.qml after/modules/bar/popouts/Calendar.qml
+--- base/modules/bar/popouts/Calendar.qml	2026-12-16 21:19:12.126653446 +0800
++++ after/modules/bar/popouts/Calendar.qml	2026-12-16 21:19:12.127653382 +0800
+@@ -1,14 +1,29 @@
+ import QtQuick
+ import Quickshell
++import Caelestia.Config
+ import qs.components
++import qs.services
+ import qs.modules.dashboard.dash as Dash
+ 
+ Item {
+     implicitWidth: 360
+-    implicitHeight: calendar.implicitHeight
++    implicitHeight: calendar.y + calendar.implicitHeight
++
++    StyledText {
++        id: localTime
++
++        anchors.horizontalCenter: parent.horizontalCenter
++        text: Qt.formatTime(Time.date, "hh:mm:ss")
++        font.family: "Noto Sans"
++        font.pixelSize: 28
++        font.weight: Font.DemiBold
++        font.features: ({ "tnum": 1 })
++    }
+ 
+     Dash.Calendar {
+         id: calendar
++        anchors.top: localTime.bottom
++        anchors.topMargin: Tokens.spacing.small
+ 
+         // Own state, so every hover opens on the current month, independent of the dashboard
+         screenState: ScreenState {
+diff -ur base/modules/dashboard/Content.qml after/modules/dashboard/Content.qml
+--- base/modules/dashboard/Content.qml	2026-12-16 20:14:08.504027197 +0800
++++ after/modules/dashboard/Content.qml	2026-12-16 21:11:44.780449252 +0800
+@@ -71,8 +71,9 @@
+         tabs: root.dashboardTabs
+     }
+ 
+-    ClipRect {
++    Item {
+         id: viewWrapper
++        clip: true
+ 
+         anchors.top: tabs.bottom
+         anchors.left: parent.left
+@@ -80,9 +81,6 @@
+         anchors.bottom: parent.bottom
+         anchors.margins: Tokens.padding.large
+ 
+-        radius: Tokens.rounding.large
+-        color: "transparent"
+-
+         Flickable {
+             id: view
+ 
+@@ -146,14 +144,35 @@
+                         Layout.alignment: Qt.AlignTop
+ 
+                         sourceComponent: modelData.component
+-
+-                        Component.onCompleted: active = Qt.binding(() => {
+-                            if (index === view.currentIndex)
+-                                return true;
+-                            const vx = Math.floor(view.visibleArea.xPosition * view.contentWidth);
+-                            const vex = Math.floor(vx + view.visibleArea.widthRatio * view.contentWidth);
+-                            return (vx >= x && vx <= x + implicitWidth) || (vex >= x && vex <= x + implicitWidth);
+-                        })
++                        // Preserve the RowLayout slot while culling off-screen contents.
++                        Binding {
++                            target: paneLoader.item
++                            property: "visible"
++                            when: paneLoader.item !== null
++                            value: paneLoader.x < view.contentX + view.width + 1
++                                && paneLoader.x + paneLoader.width > view.contentX - 1
++                        }
++
++                        // Reuse visited tabs until the dashboard wrapper unloads.
++                        // Preload local media and performance panes after the opening animation.
++                        // Weather and notifications remain lazy.
++                        active: false
++                        asynchronous: index !== view.currentIndex
++                        Timer {
++                            interval: 360 + 85 * paneLoader.index
++                            running: !paneLoader.active && (paneLoader.modelData.component === mediaComponent || paneLoader.modelData.component === performanceComponent)
++                            onTriggered: paneLoader.active = true
++                        }
++                        readonly property bool requested: index === view.currentIndex
++                            || (view.moving && Math.abs(index - view.currentIndex) === 1)
++                        onRequestedChanged: {
++                            if (requested && !active)
++                                active = true;
++                        }
++                        Component.onCompleted: {
++                            if (requested)
++                                active = true;
++                        }
+                     }
+                 }
+             }
+diff -ur base/modules/dashboard/Wrapper.qml after/modules/dashboard/Wrapper.qml
+--- base/modules/dashboard/Wrapper.qml	2026-12-16 20:08:31.051427937 +0800
++++ after/modules/dashboard/Wrapper.qml	2026-12-16 21:11:44.780706862 +0800
+@@ -38,7 +38,10 @@
+     opacity: 1 - offsetScale
+ 
+     Behavior on offsetScale {
+-        Anim {}
++        NumberAnimation {
++            duration: Math.round(340 * Tokens.anim.durations.scale)
++            easing.type: Easing.OutCubic
++        }
+     }
+ 
+     Loader {
+diff -ur base/modules/drawers/ContentWindow.qml after/modules/drawers/ContentWindow.qml
+--- base/modules/drawers/ContentWindow.qml	2026-12-16 20:08:31.062424266 +0800
++++ after/modules/drawers/ContentWindow.qml	2026-12-16 21:11:44.781245345 +0800
+@@ -2,7 +2,6 @@
+ 
+ import QtQuick
+ import QtQuick.Controls
+-import QtQuick.Effects
+ import Quickshell
+ import Quickshell.Hyprland
+ import Quickshell.Wayland
+@@ -39,7 +38,6 @@
+     readonly property real sdfBorderOffset: 2 * fsTransitionProg // SDFs joins are not exact, so offset by 2px to ensure nothing shows
+     readonly property real borderThickness: contentItem.Config.border.thickness * (1 - fsTransitionProg)
+     readonly property real borderRounding: contentItem.Config.border.rounding * (1 - fsTransitionProg)
+-    readonly property real shadowOpacity: 0.7 * (1 - fsTransitionProg)
+     readonly property real borderLayoutThickness: hasFullscreen ? 0 : contentItem.Config.border.thickness
+ 
+     property color surfaceColour: Colours.tPalette.m3surface
+@@ -151,12 +149,6 @@
+     Item {
+         anchors.fill: parent
+         opacity: root.surfaceColour.a
+-        layer.enabled: true
+-        layer.effect: MultiEffect {
+-            shadowEnabled: true
+-            blurMax: 15
+-            shadowColor: Qt.alpha(Colours.palette.m3shadow, Math.max(0, root.shadowOpacity))
+-        }
+ 
+         BlobGroup {
+             id: blobGroup
+diff -ur base/modules/launcher/Wrapper.qml after/modules/launcher/Wrapper.qml
+--- base/modules/launcher/Wrapper.qml	2026-12-16 20:08:31.054426936 +0800
++++ after/modules/launcher/Wrapper.qml	2026-12-16 21:11:44.781570230 +0800
+@@ -40,7 +40,10 @@
+     Component.onCompleted: Qt.callLater(() => Apps) // Load apps on init
+ 
+     Behavior on offsetScale {
+-        Anim {}
++        NumberAnimation {
++            duration: Math.round(340 * Tokens.anim.durations.scale)
++            easing.type: Easing.OutCubic
++        }
+     }
+ 
+     Loader {
 diff -ur base/modules/nexus/pages/wallandstyle/ColourSelect.qml after/modules/nexus/pages/wallandstyle/ColourSelect.qml
 --- base/modules/nexus/pages/wallandstyle/ColourSelect.qml	2026-12-16 20:47:02.184864935 +0800
-+++ after/modules/nexus/pages/wallandstyle/ColourSelect.qml	2026-12-16 20:49:28.794978934 +0800
++++ after/modules/nexus/pages/wallandstyle/ColourSelect.qml	2026-12-16 21:11:44.781796237 +0800
 @@ -1,8 +1,13 @@
 +pragma ComponentBehavior: Bound
 +
@@ -357,3 +696,18 @@ diff -ur base/modules/nexus/pages/wallandstyle/ColourSelect.qml after/modules/ne
 +        }
      }
  }
+diff -ur base/modules/sidebar/Wrapper.qml after/modules/sidebar/Wrapper.qml
+--- base/modules/sidebar/Wrapper.qml	2026-12-16 20:08:31.058425601 +0800
++++ after/modules/sidebar/Wrapper.qml	2026-12-16 21:11:44.782084274 +0800
+@@ -20,7 +20,10 @@
+     opacity: 1 - offsetScale
+ 
+     Behavior on offsetScale {
+-        Anim {}
++        NumberAnimation {
++            duration: Math.round(340 * Tokens.anim.durations.scale)
++            easing.type: Easing.OutCubic
++        }
+     }
+ 
+     Loader {

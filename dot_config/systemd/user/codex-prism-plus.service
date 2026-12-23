@@ -1,0 +1,12 @@
+[Unit]
+Description=Codex Prism Plus for ChatGPT
+ConditionPathExists=%h/.local/opt/codex-prism-plus/bin/codex-prism.mjs
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node %h/.local/opt/codex-prism-plus/bin/codex-prism.mjs daemon
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

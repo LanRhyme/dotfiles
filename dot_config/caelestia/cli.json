@@ -1,0 +1,20 @@
+{
+  "theme": {
+    "enableTerm": false,
+    "enableHypr": false,
+    "enableDiscord": false,
+    "enableSpicetify": false,
+    "enablePandora": false,
+    "enableFuzzel": false,
+    "enableBtop": false,
+    "enableNvtop": false,
+    "enableHtop": false,
+    "enableGtk": false,
+    "enableQt": false,
+    "enableWarp": false,
+    "enableChromium": false,
+    "enableZed": false,
+    "enableCava": false,
+    "postHook": "python -B \"$HOME/.config/noctalia/morandi-gen.py\" --caelestia-only"
+  }
+}

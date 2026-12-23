@@ -1,0 +1,95 @@
+diff -ur before/modules/launcher/items/AppItem.qml after/modules/launcher/items/AppItem.qml
+--- before/modules/launcher/items/AppItem.qml	2026-12-16 20:33:46.672304224 +0800
++++ after/modules/launcher/items/AppItem.qml	2026-12-16 20:35:31.212341092 +0800
+@@ -32,11 +32,11 @@
+         anchors.rightMargin: Tokens.padding.medium
+         anchors.margins: Tokens.padding.small
+ 
+-        IconImage {
++        AppIconOrDot {
+             id: icon
+ 
+             asynchronous: true
+-            source: Quickshell.iconPath(root.modelData?.icon, "image-missing")
++            iconName: root.modelData?.icon ?? ""
+             implicitSize: parent.height * 0.8
+ 
+             anchors.verticalCenter: parent.verticalCenter
+diff -ur before/modules/nexus/pages/AppsPage.qml after/modules/nexus/pages/AppsPage.qml
+--- before/modules/nexus/pages/AppsPage.qml	2026-12-16 20:33:46.696304020 +0800
++++ after/modules/nexus/pages/AppsPage.qml	2026-12-16 20:35:31.211325402 +0800
+@@ -133,10 +133,10 @@
+                         anchors.margins: Tokens.padding.medium
+                         spacing: Tokens.spacing.medium
+ 
+-                        IconImage {
++                        AppIconOrDot {
+                             asynchronous: true
+                             implicitSize: Math.round(Tokens.font.icon.large.pointSize * 1.8)
+-                            source: Quickshell.iconPath(appItem.modelData.icon, "image-missing")
++                            iconName: appItem.modelData.icon ?? ""
+                         }
+ 
+                         ColumnLayout {
+diff -ur before/modules/nexus/pages/apps/AllApps.qml after/modules/nexus/pages/apps/AllApps.qml
+--- before/modules/nexus/pages/apps/AllApps.qml	2026-12-16 20:33:46.774303358 +0800
++++ after/modules/nexus/pages/apps/AllApps.qml	2026-12-16 20:35:31.212134747 +0800
+@@ -55,10 +55,10 @@
+                     anchors.rightMargin: Tokens.padding.largeIncreased
+                     spacing: Tokens.spacing.medium
+ 
+-                    IconImage {
++                    AppIconOrDot {
+                         asynchronous: true
+                         implicitSize: Math.round(Tokens.font.icon.large.pointSize * 1.8)
+-                        source: Quickshell.iconPath(appItem.modelData.icon, "image-missing")
++                        iconName: appItem.modelData.icon ?? ""
+                     }
+ 
+                     ColumnLayout {
+diff -ur before/modules/nexus/pages/apps/AppInfo.qml after/modules/nexus/pages/apps/AppInfo.qml
+--- before/modules/nexus/pages/apps/AppInfo.qml	2026-12-16 20:33:46.731303723 +0800
++++ after/modules/nexus/pages/apps/AppInfo.qml	2026-12-16 20:35:31.211911598 +0800
+@@ -46,10 +46,10 @@
+             Layout.bottomMargin: Tokens.spacing.large
+             spacing: Tokens.spacing.large
+ 
+-            IconImage {
++            AppIconOrDot {
+                 asynchronous: true
+                 implicitSize: Math.round(Tokens.font.icon.large.pointSize * 3)
+-                source: Quickshell.iconPath(root.app?.icon, "image-missing")
++                iconName: root.app?.icon ?? ""
+             }
+ 
+             ColumnLayout {
+--- /dev/null
++++ after/components/AppIconOrDot.qml
+@@ -0,0 +1,27 @@
++import QtQuick
++import Quickshell
++import Quickshell.Widgets
++import qs.services
++
++IconImage {
++    id: icon
++    required property string iconName
++    readonly property bool missing: status === Image.Null || status === Image.Error
++    source: {
++        const name = iconName.trim()
++        if (!name || name === "image-missing" || name === "image-missing-symbolic" || name === "undefined")
++            return ""
++        if (name.startsWith("/") || name.startsWith("file:"))
++            return Qt.resolvedUrl(name)
++        return Quickshell.iconPath(name, true)
++    }
++
++    Rectangle {
++        visible: icon.missing
++        anchors.centerIn: parent
++        width: Math.max(5, Math.min(12, Math.round(icon.actualSize * 0.23)))
++        height: width
++        radius: width / 2
++        color: Colours.palette.m3primary
++    }
++}

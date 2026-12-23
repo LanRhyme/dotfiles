@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Windows 11
+Comment=启动或连接 Windows 11 LTSC 虚拟机
+Exec=/home/lanrhyme/.local/bin/win11-ltsc
+Icon=/home/lanrhyme/.local/share/icons/win11-ltsc.svg
+Terminal=false
+Categories=System;Emulator;
+Keywords=win;windows;win11;LTSC;虚拟机;
+Actions=Fullscreen;Shutdown;
+
+[Desktop Action Fullscreen]
+Name=全屏启动
+Exec=/home/lanrhyme/.local/bin/win11-ltsc fullscreen
+
+[Desktop Action Shutdown]
+Name=正常关机
+Exec=/home/lanrhyme/.local/bin/win11-ltsc shutdown

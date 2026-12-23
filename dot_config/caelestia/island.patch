@@ -1,0 +1,573 @@
+diff -urN base/daemons/BatteryMonitor.qml after/daemons/BatteryMonitor.qml
+--- base/daemons/BatteryMonitor.qml	2026-12-16 21:30:09.703680668 +0800
++++ after/daemons/BatteryMonitor.qml	2026-12-16 21:40:02.392271252 +0800
+@@ -8,6 +8,7 @@
+ 
+ Scope {
+     id: root
++    signal powerChanged(bool plugged, int percent)
+ 
+     readonly property list<var> warnLevels: [...GlobalConfig.general.battery.warnLevels.values].sort((a, b) => a.level - b.level)
+     property real lastPercentage: 100
+@@ -44,11 +45,11 @@
+ 
+             if (UPower.onBattery) {
+                 if (GlobalConfig.utilities.toasts.chargingChanged)
+-                    Toaster.toast(Tr.tr("Charger unplugged"), Tr.tr("Battery is discharging"), "power_off");
++                    root.powerChanged(!UPower.onBattery, Math.round(UPower.displayDevice.percentage * 100));
+                 root.handleBatteryWarnings();
+             } else {
+                 if (GlobalConfig.utilities.toasts.chargingChanged)
+-                    Toaster.toast(Tr.tr("Charger plugged in"), Tr.tr("Battery is charging"), "power");
++                    root.powerChanged(!UPower.onBattery, Math.round(UPower.displayDevice.percentage * 100));
+                 root.lastPercentage = 100;
+             }
+         }
+diff -urN base/modules/island/ActivityIsland.qml after/modules/island/ActivityIsland.qml
+--- base/modules/island/ActivityIsland.qml	1970-01-01 08:00:00.000000000 +0800
++++ after/modules/island/ActivityIsland.qml	2026-12-16 22:00:54.554765100 +0800
+@@ -0,0 +1,306 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import QtQuick.Shapes
++import Quickshell
++import Quickshell.Io
++import Quickshell.Wayland
++import Caelestia.Config
++import Caelestia.State
++import qs.components
++import qs.components.containers
++import qs.services
++
++Scope {
++    id: root
++
++    required property bool locked
++    property bool clipboardReady: false
++    property var counts: ({})
++    property string kind: ""
++    property string title: ""
++    property string detail: ""
++    property string symbol: ""
++    property int priority: 0
++    property string previousTrack: ""
++    readonly property var agents: ["Codex", "DSH", "Antigravity"].filter(n => counts[n] > 0)
++    readonly property int total: agents.reduce((sum, n) => sum + counts[n], 0)
++    readonly property string names: agents.map(n => n + (counts[n] > 1 ? " × " + counts[n] : "")).join("  ·  ")
++    readonly property var state: ShellState.forActive()
++    readonly property bool blocked: locked || Hypr.overviewOpen || PersistentState.doNotDisturb ||
++        !Hypr.focusedMonitor || !!state?.dashboard || !!state?.launcher || !!state?.session ||
++        !!Hypr.focusedMonitor?.activeWorkspace?.toplevels.values.some(t => t.lastIpcObject.fullscreen > 1)
++    readonly property bool expanded: dismiss.running
++    readonly property bool showing: !blocked && (expanded || total > 0 || !!transfer)
++    // Generated live theme bindings
++    readonly property color ink: Colours.palette.m3onSurface
++    readonly property color accent: Colours.palette.m3primary
++    readonly property color surface: Colours.tPalette.m3surface
++
++    onBlockedChanged: if (blocked) dismiss.stop()
++
++    function flash(type, icon, label, secondary, duration, rank) {
++        if (blocked || (expanded && priority > rank)) return
++        kind = type
++        symbol = icon
++        title = label
++        detail = secondary
++        priority = rank
++        dismiss.interval = duration
++        dismiss.restart()
++    }
++
++    function power(plugged, percent) {
++        flash("power", plugged ? "bolt" : "battery_full", plugged ? "已接通电源" : "使用电池",
++              percent + "%", 1900, 1)
++    }
++
++    property string transfer: ""
++    property real fraction: -1
++    readonly property string statusText: transfer ? transfer + (total ? "   ·   " + total + " 个任务" : "") : names + "  ·  工作中"
++
++    function bytes(n: real): string {
++        if (n >= 1073741824) return (n / 1073741824).toFixed(1) + " GB"
++        if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB"
++        if (n >= 1024) return Math.round(n / 1024) + " KB"
++        return n + " B"
++    }
++    function download(e) {
++        if (!e.count) {
++            transfer = ""
++            fraction = -1
++        }
++        if (e.download === "start" || e.download === "active") {
++            fraction = e.progress ?? -1
++            const ratio = fraction >= 0 ? Math.min(99, Math.round(fraction * 100)) + "%  " : ""
++            transfer = "↓ " + (e.count > 1 ? e.count + " 项  " : "") + ratio + bytes(e.size) + "   " + bytes(e.rate) + "/s"
++        }
++        if (e.download === "done")
++            flash("download", "download_done", "下载完成", bytes(e.size), 1750, 1)
++    }
++
++    function accept(event) {
++        if (event.ime) flash("ime", "keyboard", event.ime === "中" ? "中文输入" : event.ime === "EN" ? "英文输入" : event.ime, "", 900, 2)
++        if (event.download) download(event)
++        if (event.clipboard !== undefined) clipboardReady = event.clipboard
++        if (event.copy) {
++            const labels = { text: "已复制文本", image: "已复制图片", file: "已复制文件", other: "已复制" }
++            flash("copy", event.copy === "image" ? "image" : "content_copy",
++                  labels[event.copy] || labels.other, "", 1300, 3)
++        }
++        if (!event.counts) return
++        counts = event.counts
++        if (!event.agent || !event.action) return
++        const status = {start:"正在工作", done:"已完成", stopped:"已停止", ended:"本轮结束", error:"任务出错", blocked:"任务受阻"}
++        const icons = {start:"auto_awesome", done:"check_circle", stopped:"stop_circle", ended:"task_alt", error:"error", blocked:"pause_circle"}
++        flash("agent", icons[event.action] || "task_alt", event.agent,
++              status[event.action] || status.ended, event.action === "start" ? 1450 : 2600,
++              event.action === "start" ? 1 : 3)
++    }
++
++    Timer { id: dismiss; interval: 1500 }
++    Timer { id: retry; interval: 10000; onTriggered: events.running = true }
++    Process {
++        id: events
++        command: ["/usr/bin/python", "-Bu", Quickshell.env("HOME") + "/.config/caelestia/island-events.py"]
++        running: true
++        stdout: SplitParser {
++            onRead: data => {
++                try { root.accept(JSON.parse(data)) }
++                catch (e) { console.warn("Island event format not recognized") }
++            }
++        }
++        onExited: {
++            root.transfer = ""
++            root.counts = ({})
++            root.clipboardReady = false
++            retry.restart()
++        }
++    }
++
++    // Allow the player's artist and title updates to settle into one event.
++    Timer {
++        id: music
++        interval: 420
++        onTriggered: {
++            const p = Players.active
++            if (!p?.isPlaying || !p.trackTitle) return
++            const key = p.trackTitle + "\n" + p.trackArtist
++            if (key === root.previousTrack) return
++            root.previousTrack = key
++            if (warmup.running || GlobalConfig.utilities.toasts.nowPlaying) return
++            root.flash("media", "music_note", p.trackTitle, p.trackArtist || "", 2600, 0)
++        }
++    }
++    Timer { id: warmup; running: true; interval: 2500 }
++    Connections {
++        target: Players
++        function onActiveChanged() { music.restart() }
++    }
++    Connections {
++        target: Players.active
++        function onTrackTitleChanged() { music.restart() }
++        function onTrackArtistChanged() { music.restart() }
++        function onIsPlayingChanged() { music.restart() }
++    }
++
++    Connections {
++        target: Audio
++        function onDeviceNotice(icon: string, label: string, detail: string): void {
++            root.flash("device", icon, label, detail, 1850, 3)
++        }
++    }
++
++    IpcHandler {
++        target: "island"
++        function status(): string {
++            return JSON.stringify({copy:root.clipboardReady, downloading:!!root.transfer, audio:Audio.portListener && Audio.routeReady, mic:Audio.micReady, agents:root.counts, blocked:root.blocked,
++                                   mode:root.showing ? (root.expanded ? root.kind : "compact") : "hidden"})
++        }
++    }
++
++    Variants {
++        model: Screens.screens
++        StyledWindow {
++            id: win
++
++            required property ShellScreen modelData
++            screen: modelData
++            name: "island"
++            readonly property bool activeHere: root.showing && Hypr.focusedMonitor?.name === modelData.name
++            visible: !root.blocked && (activeHere || pill.opacity > 0)
++            WlrLayershell.layer: WlrLayer.Overlay
++            WlrLayershell.exclusionMode: ExclusionMode.Ignore
++            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
++            anchors.top: true
++            mask: Region {}
++            implicitWidth: Math.min(420, modelData.width)
++            implicitHeight: 74
++
++            Item {
++                id: pill
++
++                readonly property bool big: root.expanded
++                readonly property real depth: big ? (root.detail ? 56 : 42) : 28
++                readonly property real r: Math.min(18, height / 2)
++                anchors.horizontalCenter: parent.horizontalCenter
++                width: Math.min(win.width, big ? Math.max(180, 104 + Math.max(titleText.implicitWidth, subText.implicitWidth)) : statusLabel.implicitWidth + 84)
++                height: win.activeHere ? depth : 0
++                opacity: height > 0 ? 1 : 0
++                clip: true
++                Behavior on width { NumberAnimation { duration: 215; easing.type: Easing.OutCubic } }
++                Behavior on height { NumberAnimation { duration: 210; easing.type: Easing.OutCubic } }
++
++                Shape {
++                    anchors.fill: parent
++                    preferredRendererType: Shape.CurveRenderer
++                    visible: pill.height > 0
++                    ShapePath {
++                        strokeWidth: -1
++                        fillColor: root.surface
++                        startX: 0
++                        startY: 0
++                        PathArc { x: pill.r; y: pill.r; radiusX: pill.r; radiusY: pill.r }
++                        PathLine { x: pill.r; y: pill.height - pill.r }
++                        PathArc {
++                            x: 2 * pill.r; y: pill.height
++                            radiusX: pill.r; radiusY: pill.r
++                            direction: PathArc.Counterclockwise
++                        }
++                        PathLine { x: pill.width - 2 * pill.r; y: pill.height }
++                        PathArc {
++                            x: pill.width - pill.r; y: pill.height - pill.r
++                            radiusX: pill.r; radiusY: pill.r
++                            direction: PathArc.Counterclockwise
++                        }
++                        PathLine { x: pill.width - pill.r; y: pill.r }
++                        PathArc { x: pill.width; y: 0; radiusX: pill.r; radiusY: pill.r }
++                        PathLine { x: 0; y: 0 }
++                    }
++                }
++
++                Rectangle {
++                    visible: !pill.big && root.fraction >= 0 && !!root.transfer
++                    anchors.bottom: parent.bottom
++                    anchors.left: parent.left
++                    anchors.leftMargin: 2 * pill.r
++                    height: 2
++                    width: Math.max(0, pill.width - 4 * pill.r) * Math.max(0, root.fraction)
++                    color: root.accent
++                    Behavior on width { NumberAnimation { duration: 170 } }
++                }
++
++                Row {
++                    id: compact
++                    anchors.centerIn: parent
++                    anchors.verticalCenterOffset: Math.min(0, (pill.height - pill.depth) / 2)
++                    spacing: 7
++                    opacity: !pill.big && (root.total || root.transfer) ? 1 : 0
++                    Behavior on opacity {
++                        SequentialAnimation {
++                            PauseAnimation { duration: pill.big ? 0 : 65 }
++                            NumberAnimation { duration: pill.big ? 55 : 110 }
++                        }
++                    }
++                    Rectangle {
++                        anchors.verticalCenter: parent.verticalCenter
++                        width: 7; height: 7; radius: 4
++                        color: root.accent
++                    }
++                    StyledText {
++                        anchors.verticalCenter: parent.verticalCenter
++                        id: statusLabel
++                        text: root.statusText
++                        width: Math.max(0, Math.min(implicitWidth, pill.width - 64))
++                        elide: Text.ElideRight
++                        font.features: ({ "tnum": 1 })
++                        font.pixelSize: 12
++                        font.weight: Font.DemiBold
++                        color: root.ink
++                    }
++                }
++
++                Row {
++                    anchors.centerIn: parent
++                    anchors.verticalCenterOffset: Math.min(0, (pill.height - pill.depth) / 2)
++                    spacing: 10
++                    opacity: pill.big ? 1 : 0
++                    Behavior on opacity {
++                        SequentialAnimation {
++                            PauseAnimation { duration: pill.big ? 65 : 0 }
++                            NumberAnimation { duration: pill.big ? 110 : 55 }
++                        }
++                    }
++                    MaterialIcon {
++                        anchors.verticalCenter: parent.verticalCenter
++                        text: root.symbol
++                        color: root.accent
++                        fontStyle: Tokens.font.icon.medium
++                    }
++                    Column {
++                        anchors.verticalCenter: parent.verticalCenter
++                        spacing: 0
++                        StyledText {
++                            id: titleText
++                            width: Math.min(implicitWidth, win.width - 104)
++                            text: root.title
++                            font.pixelSize: 14
++                            font.weight: Font.DemiBold
++                            color: root.ink
++                            elide: Text.ElideRight
++                        }
++                        StyledText {
++                            id: subText
++                            visible: !!root.detail
++                            width: Math.min(implicitWidth, win.width - 104)
++                            text: root.detail
++                            font.pixelSize: 12
++                            color: Colours.palette.m3onSurfaceVariant
++                            elide: Text.ElideRight
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff -urN base/modules/osd/Wrapper.qml after/modules/osd/Wrapper.qml
+--- base/modules/osd/Wrapper.qml	2026-12-16 21:41:45.212613174 +0800
++++ after/modules/osd/Wrapper.qml	2026-12-16 21:43:11.401303069 +0800
+@@ -50,24 +50,28 @@
+         Anim {}
+     }
+ 
++    function showAudio(): void {
++        if (!Audio.routeChanging && Date.now() - Audio.lastRouteAt > 480)
++            root.show()
++    }
++
+     Connections {
+         function onMutedChanged(): void {
+-            root.show();
++            root.showAudio();
+             root.muted = Audio.muted;
+         }
+ 
+         function onVolumeChanged(): void {
+-            root.show();
++            root.showAudio();
+             root.volume = Audio.volume;
+         }
+ 
+         function onSourceMutedChanged(): void {
+-            root.show();
+             root.sourceMuted = Audio.sourceMuted;
+         }
+ 
+         function onSourceVolumeChanged(): void {
+-            root.show();
++            root.showAudio();
+             root.sourceVolume = Audio.sourceVolume;
+         }
+ 
+diff -urN base/services/Audio.qml after/services/Audio.qml
+--- base/services/Audio.qml	2026-12-16 21:41:45.209613232 +0800
++++ after/services/Audio.qml	2026-12-16 21:43:11.400847331 +0800
+@@ -12,8 +12,6 @@
+ Singleton {
+     id: root
+ 
+-    property string previousSinkName: ""
+-    property string previousSourceName: ""
+ 
+     property list<PwNode> sinks: []
+     property list<PwNode> sources: []
+@@ -127,36 +125,141 @@
+         root.streams = newStreams;
+     }
+ 
+-    onSinkChanged: {
+-        if (!sink?.ready)
+-            return;
+-
+-        const newSinkName = sink.description || sink.name || Tr.trCtx("Unknown device", "unknown audio device");
+-
+-        if (previousSinkName && previousSinkName !== newSinkName && GlobalConfig.utilities.toasts.audioOutputChanged)
+-            Toaster.toast(Tr.tr("Audio output changed"), Tr.tr("Now using: %1").arg(newSinkName), "volume_up");
+-
+-        previousSinkName = newSinkName;
++    // A speaker and a wired headset can share the exact same PipeWire node.
++    signal deviceNotice(string icon, string title, string detail)
++    property string routeKey: ""
++    property bool hadHeadphones: false
++    property bool jackAvailable: false
++    property bool routeReady: false
++    property string sourceKey: ""
++    property bool lastMuted: false
++    property bool micReady: false
++    property double lastOutputAt: 0
++    property double lastRouteAt: 0
++    readonly property bool portListener: subscription.running
++    readonly property bool routeChanging: settling.running || query.running
++
++    function scheduleRoute(): void {
++        lastRouteAt = Date.now()
++        settling.restart()
++    }
++
++    function updateRoute(node: string, description: string, sinks: var): void {
++        if (!node) return
++        const sinkInfo = sinks.find(s => s.name === node)
++        const port = sinkInfo?.active_port || ""
++        const ports = sinkInfo?.ports || []
++        const jack = ports.some(p => /headphone|headset/i.test(p.name) && p.availability === "available")
++        const bluetooth = node.startsWith("bluez_output")
++        const type = ports.find(p => p.name === port)?.type || ""
++        const headphones = /headphone|headset|耳机/i.test(port + " " + type + " " + node + " " + description)
++        const key = node + "/" + port
++        const changed = key !== routeKey
++        const inserted = jack && !jackAvailable
++        const removed = hadHeadphones && !headphones && routeKey === node + "/analog-output-headphones" && !jack
++        const connected = headphones && !hadHeadphones
++        const notify = routeReady && (changed || inserted)
++        routeKey = key
++        routeReady = true
++        hadHeadphones = headphones
++        jackAvailable = jack
++        if (!notify || !GlobalConfig.utilities.toasts.audioOutputChanged) return
++        lastOutputAt = Date.now()
++        const speaker = /speaker/.test(port)
++        const label = connected || inserted ? "耳机已接入" : removed ? "耳机已断开" : "音频输出已切换"
++        const detail = speaker ? "内置扬声器" : port === "analog-output-headphones" ? "有线耳机" : description
++        deviceNotice(headphones || inserted ? "headphones" : bluetooth ? "bluetooth_audio" : "volume_up", label, detail)
++    }
++
++    onSinkChanged: scheduleRoute()
++    Timer {
++        id: settling
++        interval: 300
++        running: true
++        onTriggered: {
++            if (query.running) restart()
++            else if (root.sink?.ready) query.running = true
++        }
++    }
++    Connections {
++        target: root.sink
++        function onReadyChanged() { root.scheduleRoute() }
++    }
++    Process {
++        id: query
++        command: ["/usr/bin/pactl", "--format=json", "list", "sinks"]
++        environment: ({LC_ALL:"C"})
++        stdout: StdioCollector {
++            onStreamFinished: {
++                if (!root.sink?.ready || settling.running) return
++                let data = []
++                try { data = JSON.parse(text) } catch (e) { return }
++                if (Array.isArray(data))
++                    root.updateRoute(root.sink.name, root.sink.description || root.sink.name, data)
++            }
++        }
++    }
++    // Subscribe to topology only. Do not query the server on volume changes.
++    Process {
++        id: subscription
++        command: ["/usr/bin/pactl", "subscribe"]
++        environment: ({LC_ALL:"C"})
++        running: true
++        stdout: SplitParser {
++            onRead: line => {
++                if (line.includes("on card #") || /'(new|remove)' on sink #/.test(line))
++                    root.scheduleRoute()
++            }
++        }
++        onExited: reconnect.restart()
++    }
++    Timer {
++        id: reconnect
++        interval: 10000
++        onTriggered: {
++            subscription.running = true
++            root.scheduleRoute()
++        }
+     }
+ 
+-    onSourceChanged: {
+-        if (!source?.ready)
+-            return;
+-
+-        const newSourceName = source.description || source.name || Tr.trCtx("Unknown device", "unknown audio device");
+-
+-        if (previousSourceName && previousSourceName !== newSourceName && GlobalConfig.utilities.toasts.audioInputChanged)
+-            Toaster.toast(Tr.tr("Audio input changed"), Tr.tr("Now using: %1").arg(newSourceName), "mic");
+-
+-        previousSourceName = newSourceName;
++    function updateMic(node: string, mutedNow: bool, name: string): void {
++        if (!node) return
++        const switched = node !== sourceKey
++        const changed = micReady && !switched && lastMuted !== mutedNow
++        const announceInput = micReady && switched && GlobalConfig.utilities.toasts.audioInputChanged
++        sourceKey = node
++        lastMuted = mutedNow
++        micReady = true
++        if (changed)
++            deviceNotice(mutedNow ? "mic_off" : "mic", mutedNow ? "麦克风已静音" : "麦克风已取消静音", "")
++        else if (announceInput && Date.now() - lastOutputAt > 1000 && !routeChanging)
++            deviceNotice("mic", "音频输入已切换", name)
++    }
++    onSourceChanged: sourceWait.restart()
++    onSourceMutedChanged: if (!sourceWait.running) micSettle.restart()
++    Connections {
++        target: root.source
++        function onReadyChanged() { sourceWait.restart() }
++    }
++    Timer {
++        id: sourceWait
++        interval: 420
++        running: true
++        onTriggered: micSettle.restart()
++    }
++    Timer {
++        id: micSettle
++        interval: 85
++        onTriggered: {
++            if (root.source?.ready && root.source.audio && !sourceWait.running)
++                root.updateMic(root.source.name, root.sourceMuted, root.source.description || root.source.name)
++        }
+     }
+ 
+     // Populate immediately: Pipewire.nodes may already be filled by the time this
+     // lazily-loaded singleton is created, so onValuesChanged would never fire.
+     Component.onCompleted: {
+         refreshNodes();
+-        previousSinkName = sink?.description || sink?.name || Tr.trCtx("Unknown device", "unknown audio device");
+-        previousSourceName = source?.description || source?.name || Tr.trCtx("Unknown device", "unknown audio device");
+     }
+ 
+     Connections {
+diff -urN base/shell.qml after/shell.qml
+--- base/shell.qml	2026-12-16 21:30:09.700680755 +0800
++++ after/shell.qml	2026-12-16 21:40:02.392129357 +0800
+@@ -11,6 +11,7 @@
+ import qs.modules.areapicker
+ import qs.modules.background
+ import qs.modules.drawers
++import qs.modules.island
+ import qs.modules.lock
+ import qs.modules.switcher
+ import qs.daemons
+@@ -52,7 +53,13 @@
+ 
+     // Daemons
+     Shortcuts {}
+-    BatteryMonitor {}
++    ActivityIsland {
++        id: island
++        locked: lock.lock.locked
++    }
++    BatteryMonitor {
++        onPowerChanged: (plugged, percent) => island.power(plugged, percent)
++    }
+     GameMode {}
+     IdleInhibit {}
+     IdleMonitors {

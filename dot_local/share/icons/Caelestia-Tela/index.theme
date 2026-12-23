@@ -1,0 +1,11 @@
+[Icon Theme]
+Name=Caelestia Tela
+Inherits=Tela-circle-dark,Colloid-Dark,hicolor
+Directories=256x256/apps
+
+[256x256/apps]
+Size=256
+Type=Scalable
+MinSize=16
+MaxSize=512
+Context=Applications

@@ -2,7 +2,4 @@
 // https://github.com/YaLTeR/niri/wiki/Configuration:-Miscellaneous#spawn-sh-at-startup
 
     spawn-sh-at-startup "/usr/lib/polkit-kde-authentication-agent-1 &" // Polkit
-    spawn-sh-at-startup "noctalia"
-    spawn-sh-at-startup "clipse"
-    spawn-sh-at-startup "/home/lanrhyme/Projects/slugcatpet/start.sh"
-    spawn-sh-at-startup "/home/lanrhyme/.local/bin/nyanomuse &"
+    spawn-sh-at-startup "systemctl --user start caelestia-trial.service"

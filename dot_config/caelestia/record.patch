@@ -1,0 +1,324 @@
+diff -urN before/modules/drawers/ContentWindow.qml after/modules/drawers/ContentWindow.qml
+--- before/modules/drawers/ContentWindow.qml	2026-12-17 20:21:44.844338567 +0800
++++ after/modules/drawers/ContentWindow.qml	2026-12-17 20:21:44.869692046 +0800
+@@ -65,7 +65,7 @@
+ 
+     name: "drawers"
+     WlrLayershell.exclusionMode: ExclusionMode.Ignore
+-    WlrLayershell.layer: (fsTransitionProg > 0 && contentItem.Config.general.showOverFullscreen) || (hasSpecialWorkspace && hasFullscreenOnNormalWs) ? WlrLayer.Overlay : WlrLayer.Top
++    WlrLayershell.layer: (hasFullscreen && screenState.utilities) || (fsTransitionProg > 0 && contentItem.Config.general.showOverFullscreen) || (hasSpecialWorkspace && hasFullscreenOnNormalWs) ? WlrLayer.Overlay : WlrLayer.Top
+     WlrLayershell.keyboardFocus: screenState.launcher || screenState.session ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+ 
+     mask: hasFullscreen ? emptyRegion : (focusGrab.active || panels.popouts.isDetached) ? null : regions
+@@ -91,6 +91,14 @@
+         width: panels.notifications.width
+         height: panels.notifications.height
+ 
++        // Keep the recorder controls reachable above fullscreen clients.
++        Region {
++            width: root.screenState.utilities ? panels.utilities.width : 0
++            height: root.screenState.utilities ? panels.utilities.height * (1 - panels.utilities.offsetScale) : 0
++            x: root.width - width
++            y: root.height - height
++        }
++
+         Region {
+             x: root.width - width
+             y: panels.osdWrapper.y + root.borderThickness
+diff -urN before/modules/launcher/services/Apps.qml after/modules/launcher/services/Apps.qml
+--- before/modules/launcher/services/Apps.qml	2026-12-17 20:19:06.131069693 +0800
++++ after/modules/launcher/services/Apps.qml	2026-12-17 20:21:44.866748700 +0800
+@@ -26,7 +26,8 @@
+         "idea": ["idea","intellij"],
+         "com.microsoft.vscode": ["代码","编辑器","vscode","code"],
+         "org.kde.krita": ["绘画","画画","画板"],
+-        "com.obsproject.studio": ["录屏","直播","obs"],
++        "caelestia-record": ["录屏","屏幕录制","luping","lp","pmlz","record","screen recorder"],
++        "com.obsproject.studio": ["直播","obs"],
+         "mpv": ["播放器","视频"],
+         "steam": ["游戏","蒸汽"],
+         "blender": ["建模","渲染"]
+diff -urN before/modules/utilities/cards/Record.qml after/modules/utilities/cards/Record.qml
+--- before/modules/utilities/cards/Record.qml	2026-12-17 20:19:06.129038581 +0800
++++ after/modules/utilities/cards/Record.qml	2026-12-17 20:21:44.866271153 +0800
+@@ -15,13 +15,19 @@
+ 
+     required property var props
+     required property ScreenState screenState
+-    readonly property real nonAnimHeight: btnLayout.implicitHeight + listOrControls.implicitHeight + layout.spacing + layout.anchors.margins * 2
++    readonly property real nonAnimHeight: btnLayout.implicitHeight + (audioOptions.visible ? audioOptions.implicitHeight + layout.spacing : 0) + listOrControls.implicitHeight + layout.spacing + layout.anchors.margins * 2
+ 
+     implicitHeight: layout.implicitHeight + layout.anchors.margins * 2
+ 
+     radius: Tokens.rounding.large
+     color: Colours.tPalette.m3surfaceContainer
+ 
++    function begin(area: bool): void {
++        Recorder.start(area)
++        screenState.sidebar = false
++        screenState.utilities = false
++    }
++
+     Ref {
+         service: Recorder
+     }
+@@ -65,14 +71,14 @@
+ 
+                 StyledText {
+                     Layout.fillWidth: true
+-                    text: Tr.tr("Screen recorder")
++                    text: "屏幕录制"
+                     font: Tokens.font.body.medium
+                     elide: Text.ElideRight
+                 }
+ 
+                 StyledText {
+                     Layout.fillWidth: true
+-                    text: Recorder.paused ? Tr.trCtx("Paused", "recorder state") : Recorder.running ? Tr.trCtx("Running...", "recorder state") : Tr.trCtx("Ready", "recorder state")
++                    text: Recorder.label
+                     color: Colours.palette.m3onSurfaceVariant
+                     font: Tokens.font.body.small
+                     elide: Text.ElideRight
+@@ -80,38 +86,40 @@
+                 }
+             }
+ 
+-            SplitButton {
+-                disabled: Recorder.running
+-
+-                active: menuItems.find(m => root.props.recordingMode === m.icon + m.text) ?? menuItems[0]
+-                menu.onItemSelected: item => root.props.recordingMode = item.icon + item.text
++            TextButton {
++                text: "全屏"
++                visible: !Recorder.running
++                disabled: Recorder.busy
++                type: TextButton.Filled
++                onClicked: root.begin(false)
++            }
++            TextButton {
++                text: "框选"
++                visible: !Recorder.running
++                disabled: Recorder.busy
++                type: TextButton.Tonal
++                onClicked: root.begin(true)
++            }
++        }
+ 
+-                menuItems: [
+-                    MenuItem {
+-                        icon: "fullscreen"
+-                        text: Tr.tr("Record fullscreen")
+-                        activeText: Tr.trCtx("Fullscreen", "recording mode")
+-                        onClicked: Recorder.start()
+-                    },
+-                    MenuItem {
+-                        icon: "screenshot_region"
+-                        text: Tr.tr("Record region")
+-                        activeText: Tr.trCtx("Region", "recording mode")
+-                        onClicked: Recorder.start(["-r"])
+-                    },
+-                    MenuItem {
+-                        icon: "select_to_speak"
+-                        text: Tr.tr("Record fullscreen with sound")
+-                        activeText: Tr.trCtx("Fullscreen", "recording mode")
+-                        onClicked: Recorder.start(["-s"])
+-                    },
+-                    MenuItem {
+-                        icon: "volume_up"
+-                        text: Tr.tr("Record region with sound")
+-                        activeText: Tr.trCtx("Region", "recording mode")
+-                        onClicked: Recorder.start(["-sr"])
+-                    }
+-                ]
++        RowLayout {
++            id: audioOptions
++            visible: !Recorder.running
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.small
++            TextButton {
++                Layout.fillWidth: true
++                text: Recorder.systemAudio ? "系统声音  开" : "系统声音  关"
++                type: Recorder.systemAudio ? TextButton.Filled : TextButton.Tonal
++                disabled: Recorder.busy
++                onClicked: Recorder.systemAudio = !Recorder.systemAudio
++            }
++            TextButton {
++                Layout.fillWidth: true
++                text: Recorder.microphone ? "麦克风  开" : "麦克风  关"
++                type: Recorder.microphone ? TextButton.Filled : TextButton.Tonal
++                disabled: Recorder.busy
++                onClicked: Recorder.microphone = !Recorder.microphone
+             }
+         }
+ 
+@@ -256,6 +264,7 @@
+                     shapeMorph: true
+                     isRound: true
+                     label.animate: true
++                    disabled: Recorder.phase === "saving"
+                     icon: Recorder.paused ? "play_arrow" : "pause"
+                     isToggle: true
+                     checked: Recorder.paused
+@@ -278,6 +287,7 @@
+                 IconButton {
+                     shapeMorph: true
+                     isRound: true
++                    disabled: Recorder.phase === "saving"
+                     icon: "stop"
+                     inactiveColour: Colours.palette.m3error
+                     inactiveOnColour: Colours.palette.m3onError
+diff -urN before/modules/utilities/cards/RecordingList.qml after/modules/utilities/cards/RecordingList.qml
+--- before/modules/utilities/cards/RecordingList.qml	2026-12-17 20:19:06.129975612 +0800
++++ after/modules/utilities/cards/RecordingList.qml	2026-12-17 20:21:44.866570581 +0800
+@@ -56,7 +56,7 @@
+         id: list
+ 
+         model: FileSystemModel {
+-            path: Paths.recsdir
++            path: Recorder.folder
+             nameFilters: ["recording_*.mp4"]
+             sortReverse: true
+         }
+diff -urN before/services/Recorder.qml after/services/Recorder.qml
+--- before/services/Recorder.qml	2026-12-17 20:19:06.127782740 +0800
++++ after/services/Recorder.qml	2026-12-17 20:20:28.048834616 +0800
+@@ -1,107 +1,51 @@
+ pragma Singleton
+-
+ import QtQuick
+ import Quickshell
+ import Quickshell.Io
+-import qs.services
+ 
+ Singleton {
+     id: root
+-
+-    readonly property alias running: props.running
+-    readonly property alias paused: props.paused
+-    readonly property alias elapsed: props.elapsed
+     property int refCount: 0
+-    property bool needsStart
+-    property list<string> startArgs
+-    property bool needsStop
+-    property bool needsPause
+-
+-    function start(extraArgs = []): void {
+-        needsStart = true;
+-        startArgs = extraArgs;
+-        checkProc.running = true;
++    property string phase: "loading"
++    property int elapsed: 0
++    property string folder: Quickshell.env("HOME") + "/视频/录屏"
++    property bool systemAudio: true
++    property bool microphone: false
++    readonly property bool running: ["recording","paused","saving"].includes(phase)
++    readonly property bool paused: phase === "paused"
++    readonly property bool busy: phase !== "idle"
++    readonly property string label: ({"preparing":"准备录制…","recording":"正在录制","paused":"已暂停","saving":"正在保存…","idle":"60 FPS · MP4"})[phase] ?? "读取状态…"
++    readonly property list<string> helper: ["/usr/bin/python","-B",Quickshell.env("HOME")+"/.config/caelestia/recorder.py"]
++
++    function start(area: bool): void {
++        if (busy) return
++        const audio = microphone ? (systemAudio ? "both" : "mic") : (systemAudio ? "system" : "mute")
++        phase = "preparing"
++        Quickshell.execDetached([...helper,"start",area ? "area" : "screen",audio])
+     }
+-
+     function stop(): void {
+-        needsStop = true;
+-        checkProc.running = true;
++        if (running && phase !== "saving") Quickshell.execDetached([...helper,"stop"])
+     }
+-
+     function togglePause(): void {
+-        needsPause = true;
+-        checkProc.running = true;
+-    }
+-
+-    PersistentProperties {
+-        id: props
+-
+-        property bool running: false
+-        property bool paused: false
+-        property real elapsed: 0 // Might get too large for int
+-
+-        reloadableId: "recorder"
++        if (running && phase !== "saving") Quickshell.execDetached([...helper,"pause"])
+     }
+-
+-    Process {
+-        id: checkProc
+-
+-        running: true
+-        command: ["pidof", "gpu-screen-recorder"]
+-        onExited: code => {
+-            const running = code === 0;
+-
+-            if (running && root.needsStop) {
+-                commandProc.exec(["caelestia", "record"]);
+-                props.running = false;
+-                props.paused = false;
+-            } else if (running && root.needsPause) {
+-                commandProc.exec(["caelestia", "record", "-p"]);
+-                props.paused = !props.paused;
+-            } else if (!running && root.needsStart) {
+-                commandProc.exec(["caelestia", "record", ...root.startArgs]);
+-                props.running = true;
+-                props.paused = false;
+-                props.elapsed = 0;
+-            } else if (running !== props.running && !commandProc.running) {
+-                // The recording was started/stopped outside the shell (e.g. via
+-                // keybind), or our command finished without reaching the optimistic state
+-                props.running = running;
+-                props.paused = false;
+-                props.elapsed = 0;
+-            }
+-
+-            root.needsStart = false;
+-            root.needsStop = false;
+-            root.needsPause = false;
++    onRefCountChanged: {
++        if (!refCount) {
++            microphone = false
++            phase = "loading"
+         }
++        observer.running = refCount > 0
+     }
+-
+     Process {
+-        id: commandProc
+-
+-        // The command owns the transition: `caelestia record` blocks on slurp for
+-        // region captures, and waits for the recorder to finalise the file when
+-        // stopping. Reconcile once it has actually finished.
+-        onExited: checkProc.running = true
+-    }
+-
+-    // Only poll while something is showing the state, i.e. the utilities drawer is open
+-    Timer {
+-        interval: 1000
+-        running: root.refCount > 0
+-        repeat: true
+-        triggeredOnStart: true
+-
+-        onTriggered: checkProc.running = true
+-    }
+-
+-    Connections {
+-        function onSecondsChanged(): void {
+-            props.elapsed++;
++        id: observer
++        command: [...root.helper,"watch"]
++        stdout: SplitParser {
++            onRead: line => {
++                const info = JSON.parse(line)
++                root.folder = info.folder
++                root.elapsed = info.elapsed
++                root.phase = info.phase
++            }
+         }
+-
+-        enabled: props.running && !props.paused
+-        target: Time
+     }
+ }

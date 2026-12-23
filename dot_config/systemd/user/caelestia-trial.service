@@ -1,0 +1,16 @@
+[Unit]
+Description=Caelestia on niri
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Environment=QS_ICON_THEME=Caelestia-Tela
+Environment=QML_IMPORT_PATH=%h/.local/opt/caelestia-niri/qml
+Environment=LD_LIBRARY_PATH=%h/.local/opt/caelestia-niri/lib
+Environment=CAELESTIA_LIB_DIR=%h/.local/opt/caelestia-niri/lib/caelestia
+Environment=CAELESTIA_WALLPAPERS_DIR=%h/图片/WallPapers
+Environment=QS_DISABLE_CRASH_HANDLER=1
+# Prefer the packaged binary again once its Qt version matches
+ExecStart=/usr/bin/sh -c 'if ! /usr/bin/qs --private-check-compat >/dev/null 2>&1 && "$$1/bin/qs" --private-check-compat >/dev/null 2>&1; then export QML_IMPORT_PATH="$$QML_IMPORT_PATH:$$1/lib/qt6/qml"; exec "$$1/bin/qs" -p "$$2"; fi; exec /usr/bin/qs -p "$$2"' qs %h/.local/opt/caelestia-niri/qs-0.3.2-qt6.12.1 %h/.local/opt/caelestia-niri/run
+Restart=on-failure
+RestartSec=3

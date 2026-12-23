@@ -1,0 +1,436 @@
+diff -urN before/modules/launcher/AppList.qml after/modules/launcher/AppList.qml
+--- before/modules/launcher/AppList.qml	2026-12-16 19:51:04.018804437 +0800
++++ after/modules/launcher/AppList.qml	2026-12-16 23:27:42.146518588 +0800
+@@ -16,6 +16,22 @@
+     required property SearchBar search
+     required property ScreenState screenState
+ 
++    // The hint is centered, so count rows whose label is in the viewport.
++    readonly property int firstRow: Math.max(0,Math.ceil((contentY-originY-Tokens.sizes.launcher.itemHeight/2)/(Tokens.sizes.launcher.itemHeight+spacing)))
++    function shortcut(index: int): int {
++        const offset=index-firstRow
++        if (offset<0 || offset>=9 || displayState!=="apps" || requestedState!=="apps") return 0
++        const bottom=originY+index*(Tokens.sizes.launcher.itemHeight+spacing)+Tokens.sizes.launcher.itemHeight
++        return bottom<=contentY+height+Tokens.sizes.launcher.itemHeight/2 ? offset+1 : 0
++    }
++    function quickEntry(number: int): var {
++        const i=firstRow+number-1
++        if (!screenState.launcher || moving || displayText!==search.text || number<1 || number>9 || !shortcut(i)) return null
++        const item=itemAtIndex(i)
++        if (!item || item.modelData!==model.values[i] || item.quickNumber!==number) return null
++        return item.modelData
++    }
++
+     property string displayText
+ 
+     readonly property string requestedState: stateForText(search.text)
+@@ -214,6 +230,7 @@
+     }
+ 
+     move: Transition {
++        enabled: root.displayState !== "apps"
+         Anim {
+             property: "y"
+         }
+@@ -225,6 +242,7 @@
+     }
+ 
+     addDisplaced: Transition {
++        enabled: root.displayState !== "apps"
+         Anim {
+             property: "y"
+             type: Anim.StandardSmall
+@@ -237,6 +255,7 @@
+     }
+ 
+     displaced: Transition {
++        enabled: root.displayState !== "apps"
+         Anim {
+             property: "y"
+         }
+@@ -251,6 +270,8 @@
+         id: appItem
+ 
+         AppItem {
++            required property int index
++            quickNumber: root.shortcut(index)
+             screenState: root.screenState
+         }
+     }
+diff -urN before/modules/launcher/Content.qml after/modules/launcher/Content.qml
+--- before/modules/launcher/Content.qml	2026-12-16 19:51:04.018980762 +0800
++++ after/modules/launcher/Content.qml	2026-12-16 23:27:42.146861448 +0800
+@@ -59,7 +59,7 @@
+         topPadding: Math.round((Tokens.padding.medium + Tokens.padding.large) / 2)
+         bottomPadding: Math.round((Tokens.padding.medium + Tokens.padding.large) / 2)
+ 
+-        placeholderText: Tr.tr("Type \"%1\" for commands").arg(GlobalConfig.launcher.actionPrefix)
++        placeholderText: "搜索应用、拼音或首字母    ·    " + GlobalConfig.launcher.actionPrefix + " 命令"
+ 
+         onAccepted: {
+             const currentItem = list.currentList?.currentItem;
+@@ -86,7 +86,23 @@
+ 
+         Keys.onEscapePressed: root.screenState.launcher = false
+ 
++        function tryQuickLaunch(event: var): bool {
++            if (event.modifiers !== Qt.AltModifier || event.key < Qt.Key_1 || event.key > Qt.Key_9 ||
++                    inputMethodComposing || list.showWallpapers || text.startsWith(GlobalConfig.launcher.actionPrefix))
++                return false
++            event.accepted = true
++            if (!event.isAutoRepeat) {
++                const entry = list.currentList?.quickEntry?.(event.key-Qt.Key_0)
++                if (entry) {
++                    Apps.launch(entry)
++                    root.screenState.launcher = false
++                }
++            }
++            return true
++        }
++
+         Keys.onPressed: event => {
++            if (tryQuickLaunch(event)) return
+             if (!GlobalConfig.launcher.vimKeybinds)
+                 return;
+ 
+diff -urN before/modules/launcher/items/AppItem.qml after/modules/launcher/items/AppItem.qml
+--- before/modules/launcher/items/AppItem.qml	2026-12-16 20:35:55.444347452 +0800
++++ after/modules/launcher/items/AppItem.qml	2026-12-16 23:27:42.118704402 +0800
+@@ -10,6 +10,15 @@
+ Item {
+     id: root
+ 
++    required property int quickNumber
++    readonly property string subtitle: {
++        const title = (modelData?.name ?? "").trim().toLowerCase()
++        for (const val of [modelData?.genericName,modelData?.comment]) {
++            const line = (val ?? "").trim().replace(/\s+/g," ")
++            if (line && line.toLowerCase() !== title) return line
++        }
++        return ""
++    }
+     required property DesktopEntry modelData
+     required property ScreenState screenState
+ 
+@@ -47,12 +56,16 @@
+             anchors.leftMargin: Tokens.spacing.medium
+             anchors.verticalCenter: icon.verticalCenter
+ 
+-            implicitWidth: parent.width - icon.width - favouriteIcon.width
+-            implicitHeight: name.implicitHeight + comment.implicitHeight
++            anchors.right: favouriteIcon.left
++            anchors.rightMargin: Tokens.spacing.medium
++            implicitHeight: name.implicitHeight + (comment.visible ? comment.implicitHeight : 0)
+ 
+             StyledText {
+                 id: name
+ 
++                width: parent.width
++                textFormat: Text.PlainText
++                elide: Text.ElideRight
+                 text: root.modelData?.name ?? ""
+                 font: Tokens.font.body.medium
+             }
+@@ -60,23 +73,34 @@
+             StyledText {
+                 id: comment
+ 
+-                text: (root.modelData?.comment || root.modelData?.genericName || root.modelData?.name) ?? ""
++                visible: root.subtitle.length > 0
++                textFormat: Text.PlainText
++                text: root.subtitle
+                 font: Tokens.font.body.small
+                 color: Colours.palette.m3outline
+ 
+                 elide: Text.ElideRight
+-                width: root.width - icon.width - favouriteIcon.width - Tokens.rounding.extraLargeIncreased
++                width: parent.width
+ 
+                 anchors.top: name.bottom
+             }
+         }
+ 
++        StyledText {
++            id: keyHint
++            anchors.verticalCenter: parent.verticalCenter
++            anchors.right: parent.right
++            text: root.quickNumber ? "Alt  " + root.quickNumber : ""
++            font: Tokens.font.label.small
++            color: root.ListView.isCurrentItem ? Colours.palette.m3primary : Colours.palette.m3outline
++        }
+         Loader {
+             id: favouriteIcon
+ 
+             asynchronous: true
+             anchors.verticalCenter: parent.verticalCenter
+-            anchors.right: parent.right
++            anchors.right: keyHint.left
++            anchors.rightMargin: Tokens.spacing.medium
+             active: root.modelData && Strings.testRegexList(GlobalConfig.launcher.favouriteApps, root.modelData.id)
+ 
+             sourceComponent: MaterialIcon {
+diff -urN before/modules/launcher/services/Apps.qml after/modules/launcher/services/Apps.qml
+--- before/modules/launcher/services/Apps.qml	2026-12-16 19:51:04.019174166 +0800
++++ after/modules/launcher/services/Apps.qml	2026-12-16 23:27:42.143580664 +0800
+@@ -1,6 +1,10 @@
+ pragma Singleton
+ 
++import "../../../utils/scripts/fzf.js" as Fzf
++import "../../../utils/scripts/fuzzysort.js" as Fuzzy
++import QtQuick
+ import Quickshell
++import Quickshell.Io
+ import Caelestia.Config
+ import Caelestia.Models
+ import qs.utils
+@@ -8,6 +12,152 @@
+ Searcher {
+     id: root
+ 
++    // Keep aliases local to the existing, filtered DesktopEntry set.
++    readonly property var aliases: ({
++        "org.gnome.nautilus": ["文件管理器","文件","文件夹","files","wjglq","wj","wenjianguanliqi"],
++        "com.mitchellh.ghostty": ["终端","命令行","terminal","zd","zhongduan"],
++        "app.zen_browser.zen": ["浏览器","网页","zen","browser","llq","liulanqi"],
++        "caelestia-shelf": ["暂存岛","文件暂存岛","暂存","shelf","zcd","wjzcd","zancundao"],
++        "wechat-universal": ["微信","wechat","weixin","wx"],
++        "com.qq.weixin.work.deepin": ["企业微信","企微","wecom","qwx","qywx"],
++        "qq": ["腾讯QQ","企鹅"],
++        "top.imsyy.splayer_next": ["音乐","音乐播放器","yinyue","yy","网易云","splayer"],
++        "deepseek-harness": ["dsh","deepseek"],
++        "idea": ["idea","intellij"],
++        "com.microsoft.vscode": ["代码","编辑器","vscode","code"],
++        "org.kde.krita": ["绘画","画画","画板"],
++        "com.obsproject.studio": ["录屏","直播","obs"],
++        "mpv": ["播放器","视频"],
++        "steam": ["游戏","蒸汽"],
++        "blender": ["建模","渲染"]
++    })
++
++    function compact(value: string): string {
++        return value.toLowerCase().replace(/[\s._\-·()（）]+/g,"")
++    }
++
++    readonly property var records: list.map(app => {
++        const id = app.id.toLowerCase().replace(/\.desktop$/,"")
++        const labels = [app.name, ...(aliases[id] ?? [])]
++        if (app.genericName && app.genericName !== app.name)
++            labels.push(app.genericName)
++        return {app, labels, id, shortId: id.split(".").pop()}
++    })
++    readonly property string characters: {
++        const chars = new Set()
++        for (const rec of records)
++            for (const title of rec.labels)
++                for (const ch of title)
++                    if (/[\u3400-\u9fff]/.test(ch)) chars.add(ch)
++        return Array.from(chars).sort().join("")
++    }
++    property var readings: ({})
++    onCharactersChanged: refreshIndex.restart()
++    Component.onCompleted: refreshIndex.restart()
++    Timer {
++        id: refreshIndex
++        interval: 80
++        onTriggered: {
++            if (!root.characters || converter.running || converter.batch === root.characters) return
++            converter.batch = root.characters
++            converter.stdinEnabled = true
++            converter.running = true
++        }
++    }
++    Process {
++        id: converter
++        property string batch
++        command: ["/usr/bin/uconv","-x","Han-Latin; Latin-ASCII; Lower"]
++        onStarted: {
++            write(batch.split("").join("\n") + "\n")
++            stdinEnabled = false
++        }
++        stdout: StdioCollector {
++            onStreamFinished: {
++                const values = text.trim().split("\n")
++                if (values.length !== converter.batch.length) return
++                const table = {}
++                for (let i=0; i<values.length; i++) table[converter.batch[i]] = values[i]
++                root.readings = table
++            }
++        }
++        onExited: if (batch !== root.characters) refreshIndex.restart()
++    }
++
++    readonly property var indexed: records.map(rec => {
++        const terms = []
++        for (let i=0; i<rec.labels.length; i++) {
++            const label = rec.labels[i]
++            const plain = compact(label)
++            if (!plain) continue
++            terms.push({key:plain, rank:i===0 ? 0 : 1})
++            if (!/[\u3400-\u9fff]/.test(label)) continue
++            let full="", initials="", latin=false
++            let prev=""
++            for (const ch of label) {
++                if (readings[ch]) {
++                    const syllable=(prev==="音" && ch==="乐") ? "yue" : readings[ch]
++                    full+=syllable
++                    initials+=syllable[0]
++                    latin=false
++                } else {
++                    full+=ch
++                    if (!latin) initials+=ch
++                    latin=/[a-z0-9]/i.test(ch)
++                }
++                prev=ch
++            }
++            full=compact(full)
++            if (full!==plain) {
++                terms.push({key:full,rank:1})
++                terms.push({key:compact(initials),rank:2})
++            }
++        }
++        return {entry:rec.app.entry, terms, id:rec.id, shortId:rec.shortId}
++    })
++
++    function ranked(text: string): var {
++        const q=compact(text)
++        if (!q) return query(text).map(e=>e.entry)
++        // AppDb already orders ties by favourites, frequency and then name.
++        const buckets=Array.from({length:10},()=>[])
++        const plain=!useFuzzy && /^[a-z0-9]+$/.test(text.toLowerCase())
++        const nearby=[]
++        for (const rec of indexed) {
++            if (!rec.entry) continue
++            let score=rec.id===q || rec.shortId===q ? 2 : 10
++            for (const term of rec.terms) {
++                if (term.rank===2 && q.length<2) continue
++                const pos=term.key.indexOf(q)
++                if (pos<0) continue
++                const base=term.key===q ? 0 : pos===0 ? 3 : 6
++                score=Math.min(score,base+term.rank)
++                if (!score) break
++            }
++            if (score===10 && q.length>=3 && rec.id.includes(q)) score=9
++            if (score<10) buckets[score].push(rec.entry)
++            else if (plain && rec.terms.length && q.length>1) {
++                // Keep abbreviated name matches behind direct matches.
++                const name=rec.terms[0].key
++                let at=-1, first=-1
++                for (const ch of q) {
++                    at=name.indexOf(ch,at+1)
++                    if (at<0) break
++                    if (first<0) first=at
++                }
++                if (at>=0) nearby.push({entry:rec.entry, cost:at-first+first/2})
++            }
++        }
++        const results=[].concat(...buckets)
++        if (plain && results.length)
++            return results.concat(nearby.sort((a,b)=>a.cost-b.cost).map(x=>x.entry))
++        const seen=new Set(results.map(e=>e.id))
++        for (const item of query(text)) {
++            if (item.entry && !seen.has(item.id)) results.push(item.entry)
++        }
++        return results
++    }
++
+     function launch(entry: DesktopEntry): void {
+         appDb.incrementFrequency(entry.id);
+ 
+@@ -21,45 +171,28 @@
+     }
+ 
+     function search(search: string): var {
+-        const prefix = GlobalConfig.launcher.specialPrefix;
+-
+-        if (search.startsWith(`${prefix}i `)) {
+-            keys = ["id", "name"];
+-            weights = [0.9, 0.1];
+-        } else if (search.startsWith(`${prefix}c `)) {
+-            keys = ["categories", "name"];
+-            weights = [0.9, 0.1];
+-        } else if (search.startsWith(`${prefix}d `)) {
+-            keys = ["comment", "name"];
+-            weights = [0.9, 0.1];
+-        } else if (search.startsWith(`${prefix}e `)) {
+-            keys = ["execString", "name"];
+-            weights = [0.9, 0.1];
+-        } else if (search.startsWith(`${prefix}w `)) {
+-            keys = ["startupClass", "name"];
+-            weights = [0.9, 0.1];
+-        } else if (search.startsWith(`${prefix}g `)) {
+-            keys = ["genericName", "name"];
+-            weights = [0.9, 0.1];
+-        } else if (search.startsWith(`${prefix}k `)) {
+-            keys = ["keywords", "name"];
+-            weights = [0.9, 0.1];
+-        } else {
+-            keys = ["name"];
+-            weights = [1];
+-
+-            if (!search.startsWith(`${prefix}t `))
+-                return query(search).map(e => e.entry);
+-        }
+-
+-        const results = query(search.slice(prefix.length + 2)).map(e => e.entry);
+-        if (search.startsWith(`${prefix}t `))
+-            return results.filter(a => a.runInTerminal);
+-        return results;
+-    }
+-
+-    function selector(item: var): string {
+-        return keys.map(k => item[k]).join(" ");
++        const prefix = GlobalConfig.launcher.specialPrefix
++        const scoped = search.startsWith(prefix) && search[prefix.length + 1] === " "
++        const mode = scoped ? search[prefix.length] : ""
++        const field = ({i:"id", c:"categories", d:"comment", e:"execString",
++                        w:"startupClass", g:"genericName", k:"keywords"})[mode]
++        if (!field && mode !== "t")
++            return search.trim() ? ranked(search.trim()) : list.map(e => e.entry)
++
++        // A scoped query must not mutate the properties of its own model binding.
++        const needle = search.slice(prefix.length + 2).trim()
++        if (mode === "t")
++            return query(needle).map(e => e.entry).filter(e => e.runInTerminal)
++        if (!needle) return list.map(e => e.entry)
++        if (useFuzzy) {
++            const prepared = list.map(e => ({app:e, field:Fuzzy.prepare(e[field]), name:Fuzzy.prepare(e.name)}))
++            return Fuzzy.go(needle,prepared,{
++                keys:["field","name"], all:true,
++                scoreFn:r => r[0].score * 0.9 + r[1].score * 0.1
++            }).map(r => r.obj.app.entry)
++        }
++        const finder = new Fzf.Finder(list,{selector:e => e[field]+" "+e.name})
++        return finder.find(needle).sort((a,b)=>b.score-a.score).map(e=>e.item.entry)
+     }
+ 
+     list: appDb.apps
+--- before/modules/drawers/ContentWindow.qml	2026-12-16 20:09:35.402080883 +0800
++++ after/modules/drawers/ContentWindow.qml	2026-12-16 23:30:21.248320566 +0800
+@@ -251,6 +251,27 @@
+         }
+     }
+ 
++    // The niri focus grab is below Interactions, which also accepts empty-space
++    // presses. Catch only outside presses above it, without intercepting the list.
++    MouseArea {
++        id: launcherDismiss
++        anchors.fill: parent
++        z: 1000
++        enabled: root.screenState.launcher && panels.launcher.shouldBeActive && !root.hasFullscreen
++        acceptedButtons: Qt.AllButtons
++        onPressed: event => {
++            const launcher = panels.launcher
++            const p = launcher.mapFromItem(launcherDismiss, event.x, event.y)
++            if (launcher.contains(p)) {
++                event.accepted = false
++                return
++            }
++            event.accepted = true
++            root.screenState.launcher = false
++        }
++    }
++
++
+     Interactions {
+         id: interactions
+ 

@@ -1,0 +1,494 @@
+diff -urN base/modules/island/ActivityIsland.qml after/modules/island/ActivityIsland.qml
+--- base/modules/island/ActivityIsland.qml	2026-12-16 23:03:08.701926091 +0800
++++ after/modules/island/ActivityIsland.qml	2026-12-16 23:08:14.430875658 +0800
+@@ -15,6 +15,20 @@
+     id: root
+ 
+     required property bool locked
++    property var preferences: ({})
++    FileView {
++        path: Quickshell.env("HOME")+"/.config/caelestia/desktop-preferences.json"
++        watchChanges: true
++        onFileChanged: reload()
++        onLoaded: {
++            try {root.preferences=JSON.parse(text())}
++            catch(e) {console.warn("Invalid desktop preferences")}
++        }
++    }
++    onPreferencesChanged: {
++        if (preferences[kind]===false) dismiss.stop()
++        if (preferences.download===false) transfer=""
++    }
+     property bool clipboardReady: false
+     property var counts: ({})
+     property string kind: ""
+@@ -24,12 +38,12 @@
+     property int priority: 0
+     property string previousTrack: ""
+     readonly property var agents: ["Codex", "DSH", "Antigravity"].filter(n => counts[n] > 0)
+-    readonly property int total: agents.reduce((sum, n) => sum + counts[n], 0)
++    readonly property int total: preferences.compact===false ? 0 : agents.reduce((sum, n) => sum + counts[n], 0)
+     readonly property string names: agents.map(n => n + (counts[n] > 1 ? " × " + counts[n] : "")).join("  ·  ")
+     readonly property var state: ShellState.forActive()
+     readonly property bool blocked: locked || Hypr.overviewOpen || PersistentState.doNotDisturb ||
+         !Hypr.focusedMonitor || !!state?.dashboard || !!state?.launcher || !!state?.session ||
+-        !!Hypr.focusedMonitor?.activeWorkspace?.toplevels.values.some(t => t.lastIpcObject.fullscreen > 1)
++        preferences.hideFullscreen!==false && !!Hypr.focusedMonitor?.activeWorkspace?.toplevels.values.some(t => t.lastIpcObject.fullscreen > 1)
+     readonly property bool expanded: dismiss.running
+     readonly property bool showing: !blocked && (expanded || total > 0 || !!transfer)
+     // Generated live theme bindings
+@@ -40,13 +54,13 @@
+     onBlockedChanged: if (blocked) dismiss.stop()
+ 
+     function flash(type, icon, label, secondary, duration, rank) {
+-        if (blocked || (expanded && priority > rank)) return
++        if (preferences[type]===false || blocked || (expanded && priority > rank)) return
+         kind = type
+         symbol = icon
+         title = label
+         detail = secondary
+         priority = rank
+-        dismiss.interval = duration
++        dismiss.interval = Math.round(duration*(preferences.delay ?? 100)/100)
+         dismiss.restart()
+     }
+ 
+@@ -81,7 +95,7 @@
+ 
+     function accept(event) {
+         if (event.ime) flash("ime", "keyboard", event.ime === "中" ? "中文输入" : event.ime === "EN" ? "英文输入" : event.ime, "", 900, 2)
+-        if (event.download) download(event)
++        if (event.download && preferences.download!==false) download(event)
+         if (event.clipboard !== undefined) clipboardReady = event.clipboard
+         if (event.copy) {
+             const labels = { text: "已复制文本", image: "已复制图片", file: "已复制文件", other: "已复制" }
+diff -urN base/modules/nexus/NavPane.qml after/modules/nexus/NavPane.qml
+--- base/modules/nexus/NavPane.qml	2026-12-16 23:08:00.930019310 +0800
++++ after/modules/nexus/NavPane.qml	2026-12-16 23:08:14.458085950 +0800
+@@ -42,6 +42,7 @@
+     }
+ 
+     NavLocations {
++        query: searchField.text.trim().toLowerCase()
+         Layout.fillWidth: true
+         Layout.fillHeight: true
+         Layout.topMargin: -topMargin
+diff -urN base/modules/nexus/NexusState.qml after/modules/nexus/NexusState.qml
+--- base/modules/nexus/NexusState.qml	2026-12-16 23:03:08.697926034 +0800
++++ after/modules/nexus/NexusState.qml	2026-12-16 23:08:14.430720884 +0800
+@@ -8,6 +8,7 @@
+     property bool animatingContainer
+     property int currentPageIdx
+     property list<int> subPageIdxStack
++    property var desktopDrafts: ({})
+     property bool searchOpen
+ 
+     property string selectedWallpaperCategory
+diff -urN base/modules/nexus/PageCompRegistry.qml after/modules/nexus/PageCompRegistry.qml
+--- base/modules/nexus/PageCompRegistry.qml	2026-12-16 23:03:08.694925991 +0800
++++ after/modules/nexus/PageCompRegistry.qml	2026-12-16 23:20:47.439342447 +0800
+@@ -93,6 +93,14 @@
+             }
+         },
+ 
++        // Desktop
++        Component { DesktopPage { section: "power"; heading: "显示与电源" } },
++        Component { DesktopPage { section: "windows"; heading: "窗口与工作区" } },
++        Component { DesktopPage { section: "input"; heading: "鼠标与触控板" } },
++        Component { DesktopPage { section: "ime"; heading: "输入法" } },
++        Component { DesktopPage { section: "island"; heading: "灵动岛与暂存岛" } },
++        Component { DesktopPage { section: "keys"; heading: "快捷键" } },
++
+         // System
+         Component {
+             PlaceholderComp {}
+diff -urN base/modules/nexus/PageRegistry.qml after/modules/nexus/PageRegistry.qml
+--- base/modules/nexus/PageRegistry.qml	2026-12-16 23:03:08.691925948 +0800
++++ after/modules/nexus/PageRegistry.qml	2026-12-16 23:20:47.439557245 +0800
+@@ -43,6 +43,14 @@
+             category: "connectivity"
+         },
+ 
++        // Desktop
++        {label: "显示与电源", icon: "monitor", description: "显示器、亮度与电源模式", category: "desktop"},
++        {label: "窗口与工作区", icon: "view_carousel", description: "圆角、间距与焦点", category: "desktop"},
++        {label: "鼠标与触控板", icon: "mouse", description: "速度、轻触与滚动", category: "desktop"},
++        {label: "输入法", icon: "keyboard", description: "雾凇拼音、候选框和动态短语", category: "desktop"},
++        {label: "灵动岛与暂存岛", icon: "widgets", description: "事件提示、动效与缩略图", category: "desktop"},
++        {label: "快捷键", icon: "keyboard", description: "搜索按键与操作", category: "desktop"},
++
+         // System
+         {
+             label: Tr.tr("Updates"),
+diff -urN base/modules/nexus/navpane/NavLocations.qml after/modules/nexus/navpane/NavLocations.qml
+--- base/modules/nexus/navpane/NavLocations.qml	2026-12-16 23:08:00.931019324 +0800
++++ after/modules/nexus/navpane/NavLocations.qml	2026-12-16 23:20:47.439662133 +0800
+@@ -12,6 +12,18 @@
+     id: root
+ 
+     required property NexusState nState
++    property string query
++    readonly property var matches: PageRegistry.pages.map((p,i) => i).filter(i => {
++        const p = PageRegistry.pages[i]
++        const aliases = {"显示与电源":"显示器 屏幕 电池 刷新率 性能 节能 充电 亮度 缩放",
++            "窗口与工作区":"niri 窗口间距 居中 焦点跟随鼠标 圆角",
++            "鼠标与触控板":"指针速度 鼠标速度 打字 滚动 左手 触控板 轻触 点击",
++            "灵动岛与暂存岛":"通知 复制 Agent 下载 输入法 中英文 音频 麦克风 音乐 暂存 文件 缩略图 回弹 动画",
++            "输入法":"拼音 rime fcitx5 字体 中英文 候选框 汉英释义 纠错 日期 短语",
++            "快捷键":"热键 键盘 组合键 快捷方式"}
++        return !root.query || (p.label+" "+p.description+" "+(aliases[p.label] ?? "")).toLowerCase().includes(root.query)
++    })
++    onQueryChanged: contentY=-topMargin
+ 
+     topMargin: Tokens.padding.large
+     bottomMargin: Tokens.padding.large
+@@ -28,6 +40,13 @@
+         anchors.right: parent.right
+         spacing: Tokens.spacing.extraSmall
+ 
++        StyledText {
++            visible: !root.matches.length
++            text: "没有匹配的设置"
++            color: Colours.palette.m3onSurfaceVariant
++            font: Tokens.font.body.small
++            Layout.alignment: Qt.AlignHCenter
++        }
+         Repeater {
+             id: list
+ 
+@@ -39,12 +58,14 @@
+                 required property var modelData
+                 required property int index
+ 
++                readonly property int position: root.matches.indexOf(index)
++                visible: position>=0
+                 readonly property bool isCurrentPage: index === root.nState.currentPageIdx
+-                readonly property bool isCategoryStart: index === 0 || PageRegistry.pages[index - 1].category !== modelData.category
+-                readonly property bool isCategoryEnd: index === list.model.length - 1 || PageRegistry.pages[index + 1].category !== modelData.category
++                readonly property bool isCategoryStart: position <= 0 || PageRegistry.pages[root.matches[position - 1]]?.category !== modelData.category
++                readonly property bool isCategoryEnd: position < 0 || position === root.matches.length - 1 || PageRegistry.pages[root.matches[position + 1]]?.category !== modelData.category
+ 
+                 Layout.fillWidth: true
+-                Layout.topMargin: index !== 0 && isCategoryStart ? Tokens.spacing.medium : 0
++                Layout.topMargin: position > 0 && isCategoryStart ? Tokens.spacing.medium : 0
+                 implicitHeight: {
+                     const h = layout.implicitHeight + layout.anchors.margins * 2;
+                     return h % 2 === 0 ? h : h + 1;
+diff -urN base/modules/nexus/pages/DesktopPage.qml after/modules/nexus/pages/DesktopPage.qml
+--- base/modules/nexus/pages/DesktopPage.qml	1970-01-01 08:00:00.000000000 +0800
++++ after/modules/nexus/pages/DesktopPage.qml	2026-12-16 23:20:47.440870714 +0800
+@@ -0,0 +1,314 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Quickshell.Io
++import Caelestia.Config
++import qs.components
++import qs.components.controls
++import qs.components.containers
++import qs.services
++import qs.modules.nexus
++import qs.modules.nexus.common
++
++ColumnLayout {
++    id: root
++    required property NexusState nState
++    required property string section
++    required property string heading
++    property string pendingInput: ""
++    readonly property bool ime: section === "ime"
++    readonly property bool keys: section === "keys"
++    property var items: []
++    property var saved: ({})
++    property var draft: ({})
++    property string message: ""
++    property bool failed
++    property bool applying
++    property bool responded
++    property string query: ""
++    readonly property int changed: Object.keys(draft).filter(k=>draft[k]!==saved[k]).length
++    readonly property var filtered: {
++        if (!keys) return items
++        const norm = s => s.toLowerCase().replace(/\s|\+/g,"").replace(/super|mod/g,"win").replace(/enter/g,"return")
++        const term = norm(query)
++        if (!term) return items
++        const result = []
++        let group = null, all = false
++        for (const row of items) {
++            if (row.kind==="group") {
++                group=row
++                all=norm(row.label).includes(term)
++            } else if (all || norm(row.label+row.value).includes(term)) {
++                if (group) result.push(group)
++                group=null
++                result.push(row)
++            }
++        }
++        return result
++    }
++    function edit(key,value) {
++        if (job.running) return
++        draft=Object.assign({},draft,{[key]:value})
++        nState.desktopDrafts[section]=changed ? {draft:draft,saved:saved} : null
++        message=""
++        failed=false
++    }
++    function request(apply) {
++        if (job.running) return
++        applying=apply
++        responded=false
++        failed=false
++        message=""
++        const args=["/usr/bin/python","-B",Quickshell.env("HOME") + "/.config/caelestia/" + (ime ? "ime-settings.py" : "desktop-settings.py"),section]
++        if (apply) {
++            const diff={}
++            for (const key of Object.keys(draft))
++                if (draft[key]!==saved[key]) diff[key]=draft[key]
++            if (!Object.keys(diff).length) return
++            if (ime) {
++                pendingInput = JSON.stringify({changes:diff,expected:saved})
++                job.stdinEnabled = true
++                args.push("save")
++            } else args.push(JSON.stringify({changes:diff,expected:saved}))
++            nState.desktopDrafts[section]=null
++        }
++        job.command=args
++        job.running=true
++    }
++    function receive(data) {
++        responded=true
++        if (data.error) {
++            failed=true
++            message=data.error
++            return
++        }
++        if (applying) nState.desktopDrafts[section]=null
++        const cached=nState.desktopDrafts[section]
++        saved=cached ? cached.saved : data.values
++        draft=cached ? cached.draft : Object.assign({},data.values)
++        items=data.rows
++        message=applying ? "已应用" : ""
++    }
++    Component.onCompleted: request(false)
++    Process {
++        id: job
++        onStarted: {
++            if (root.pendingInput.length) {
++                write(root.pendingInput + "\n")
++                root.pendingInput = ""
++                stdinEnabled = false
++            }
++        }
++        stdout: SplitParser {
++            onRead: data => {
++                try {root.receive(JSON.parse(data))}
++                catch(e) {root.receive({error:"设置服务返回了无效数据"})}
++            }
++        }
++        onExited: if (!root.responded) root.receive({error:"无法读取设置，请刷新重试"})
++    }
++    spacing: Tokens.spacing.medium
++    RowLayout {
++        Layout.fillWidth: true
++        spacing: Tokens.spacing.medium
++        StyledText {
++            Layout.fillWidth: true
++            text: root.heading
++            font: Tokens.font.title.large
++            elide: Text.ElideRight
++        }
++        IconButton {
++            icon: "refresh"
++            type: IconButton.Tonal
++            isRound: true
++            disabled: job.running
++            onClicked: {
++                root.nState.desktopDrafts[root.section]=null
++                root.request(false)
++            }
++        }
++        TextButton {
++            visible: !root.keys
++            text: "撤销"
++            type: TextButton.Tonal
++            disabled: !root.changed || job.running
++            onClicked: {
++                root.draft=Object.assign({},root.saved)
++                root.nState.desktopDrafts[root.section]=null
++                root.message=""
++                root.failed=false
++            }
++        }
++        TextButton {
++            visible: !root.keys
++            text: root.changed ? "应用  ·  "+root.changed : "应用"
++            disabled: !root.changed || job.running
++            onClicked: root.request(true)
++        }
++    }
++    StyledText {
++        Layout.fillWidth: true
++        color: root.failed ? Colours.palette.m3error : root.message ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++        font: Tokens.font.body.small
++        wrapMode: Text.Wrap
++        text: job.running ? (root.applying ? "正在应用…" : "正在读取…") : root.message ||
++              (root.keys ? "来自 niri 当前配置，Win 对应键盘上的 Super 键" :
++              root.ime ? "点击应用后生效，修改输入习惯或候选数会重启输入法，请先完成正在输入的文字" :
++              root.section==="island" ? "点击应用后灵动岛立即更新，暂存岛下次打开生效" :
++              root.section==="power" ? "亮度和电源模式仅在点击应用后更改" : "点击应用后校验并热重载 niri，无需注销")
++    }
++    TextFieldRow {
++        visible: root.keys
++        first: true
++        last: true
++        label: "搜索快捷键"
++        subtext: root.filtered.filter(r=>r.kind!=="group").length+" 条结果"
++        placeholderText: "如 工作区、Win + V"
++        value: root.query
++        onValueEdited: v => {
++            root.query=v
++            scroll.contentY=-scroll.topMargin
++        }
++    }
++    VerticalFadeFlickable {
++        id: scroll
++        Layout.fillWidth: true
++        Layout.fillHeight: true
++        topMargin: Tokens.padding.small
++        bottomMargin: Tokens.padding.extraLarge
++        contentHeight: rows.implicitHeight
++        ColumnLayout {
++            id: rows
++            anchors.horizontalCenter: parent.horizontalCenter
++            width: Math.min(root.width,Tokens.sizes.nexus.maxContentWidth)
++            spacing: Tokens.spacing.extraSmall/2
++            enabled: !job.running
++            StyledText {
++                visible: root.keys && !!root.query && !root.filtered.length
++                Layout.alignment: Qt.AlignHCenter
++                text: "没有匹配的快捷键"
++                color: Colours.palette.m3onSurfaceVariant
++                font: Tokens.font.body.medium
++            }
++            Repeater {
++                model: root.filtered
++                Loader {
++                    id: cell
++                    required property var modelData
++                    required property int index
++                    readonly property var r: modelData
++                    readonly property bool start: index===0 || root.filtered[index-1]?.kind==="group"
++                    readonly property bool end: index===root.filtered.length-1 || root.filtered[index+1]?.kind==="group"
++                    readonly property var current: root.draft[r.key] ?? 0
++                    Layout.fillWidth: true
++                    Layout.topMargin: r.kind==="group" && index>0 ? Tokens.spacing.large : 0
++                    Layout.bottomMargin: r.kind==="group" ? Tokens.spacing.small : 0
++                    sourceComponent: r.kind==="group" ? headingComponent : r.kind==="toggle" ? toggleComponent :
++                                     r.kind==="step" ? stepComponent : r.kind==="slider" ? sliderComponent :
++                                     r.kind==="choice" ? choiceComponent : r.kind==="phrase" ? phraseComponent : infoComponent
++                    Component {
++                        id: headingComponent
++                        StyledText {
++                            leftPadding: Tokens.padding.small
++                            text: cell.r.label
++                            font: Tokens.font.label.medium
++                            color: Colours.palette.m3primary
++                        }
++                    }
++                    Component {
++                        id: phraseComponent
++                        TextFieldRow {
++                            first: cell.start
++                            last: cell.end
++                            label: cell.r.label
++                            subtext: cell.r.note
++                            value: String(cell.current)
++                            placeholderText: "留空停用"
++                            maximumLength: 160
++                            onValueEdited: v => root.edit(cell.r.key,v)
++                        }
++                    }
++                    Component {
++                        id: toggleComponent
++                        ToggleRow {
++                            first: cell.start
++                            last: cell.end
++                            text: cell.r.label
++                            subtext: cell.r.note
++                            checked: !!cell.current
++                            onToggled: root.edit(cell.r.key,checked)
++                        }
++                    }
++                    Component {
++                        id: stepComponent
++                        StepperRow {
++                            first: cell.start
++                            last: cell.end
++                            label: cell.r.label
++                            subtext: cell.r.note
++                            from: cell.r.lo
++                            to: cell.r.hi
++                            value: cell.current
++                            onMoved: v => root.edit(cell.r.key,Math.round(v))
++                        }
++                    }
++                    Component {
++                        id: sliderComponent
++                        SliderRow {
++                            first: cell.start
++                            last: cell.end
++                            icon: cell.r.icon
++                            label: cell.r.label
++                            value: (cell.current-cell.r.lo)/(cell.r.hi-cell.r.lo)
++                            valueLabel: cell.current + cell.r.unit
++                            onMoved: v => root.edit(cell.r.key,Math.round(cell.r.lo+v*(cell.r.hi-cell.r.lo)))
++                        }
++                    }
++                    Component {
++                        id: infoComponent
++                        InfoRow {
++                            first: cell.start
++                            last: cell.end
++                            label: cell.r.label
++                            value: cell.r.value
++                            subtext: cell.r.note
++                            icon: cell.r.icon
++                        }
++                    }
++                    Component {
++                        id: choiceComponent
++                        ConnectedRect {
++                            first: cell.start
++                            last: cell.end
++                            implicitHeight: choices.implicitHeight+Tokens.padding.medium*2
++                            RowLayout {
++                                id: choices
++                                anchors.fill: parent
++                                anchors.margins: Tokens.padding.medium
++                                anchors.leftMargin: Tokens.padding.largeIncreased
++                                spacing: Tokens.spacing.small
++                                StyledText {
++                                    Layout.fillWidth: true
++                                    elide: Text.ElideRight
++                                    text: cell.r.label
++                                    font: Tokens.font.body.small
++                                }
++                                Repeater {
++                                    model: cell.r.options
++                                    TextButton {
++                                        required property var modelData
++                                        text: modelData[1]
++                                        type: cell.current===modelData[0] ? TextButton.Filled : TextButton.Tonal
++                                        onClicked: root.edit(cell.r.key,modelData[0])
++                                    }
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
++

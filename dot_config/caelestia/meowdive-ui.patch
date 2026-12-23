@@ -1,0 +1,1017 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -2,6 +2,7 @@
+ pragma ComponentBehavior: Bound
+ import QtQuick
+ import QtQuick.Layouts
++import QtQuick.Shapes
+ import QtQuick.Controls.Basic as Controls
+ import Quickshell
+ import Quickshell.Io
+@@ -14,9 +15,191 @@
+ 
+ Singleton {
+     id: root
++    // Keep only what can be shown in the current task, never a transcript log.
++
++    property var completedSteps: []
++    property string receipt: ""
++    property bool expandedSteps: false
++    property int reviewSeconds: 0
++    property double reviewDeadline: 0
++    readonly property bool failed: /^(未执行|已停止|失败|未完成|动作未通过)/.test(receipt)
++    function clearSteps() {
++
++        completedSteps=[]
++        receipt=""
++        expandedSteps=false
++    }
++    function rememberStep(title) {
++        if (title==="打开Zen") title="打开 Zen"
++        if (title.startsWith("插入文字")) title="插入文字"
++        if (title.startsWith("Zen · Google 搜索")) title="Zen 搜索"
++        completedSteps=completedSteps.concat([title]).slice(-4)
++    }
++    Timer {
++        interval:250
++        running:!!root.proposal && !root.locked
++        repeat:true
++        onTriggered:root.reviewSeconds=Math.max(0,Math.ceil((root.reviewDeadline-Date.now())/1000))
++    }
++
++    component Drop: Item {
++        id:drop
++        property string stateName:"idle"
++        property real level:0
++        readonly property bool listening:stateName==="listen"
++        readonly property bool thinking:stateName==="think"
++        readonly property color ink: stateName==="error" ? Colours.palette.m3error : stateName==="ready" ? Colours.palette.m3tertiary : Colours.palette.m3primary
++        implicitWidth:36
++        implicitHeight:36
++        Item {
++            anchors.centerIn:parent
++            width:36; height:36
++            scale:Math.min(drop.width,drop.height)/36
++            Rectangle {
++                x:5; y:5; width:30; height:30
++                radius:15
++                visible:drop.listening
++                color:"transparent"
++                border.width:1.6
++                border.color:drop.ink
++                opacity:.3+drop.level*.64
++                scale:.89+drop.level*.33
++                Behavior on scale { NumberAnimation {duration:90} }
++            }
++            Shape {
++                anchors.fill:parent
++                ShapePath {
++                    strokeWidth:1
++                    strokeColor:Qt.alpha(Colours.palette.m3onSurface,.75)
++                    fillGradient: LinearGradient {
++                        x1:7;y1:4;x2:27;y2:32
++                        GradientStop { position:0; color:Qt.tint(drop.ink,Qt.alpha(Colours.palette.m3onSurface,.26)) }
++                        GradientStop { position:1; color:drop.ink }
++                    }
++                    startX:3.5; startY:3.5
++                    PathLine { x:23.3;y:8.9 }
++                    PathCubic { control1X:34;control1Y:12;control2X:34.6;control2Y:27;x:24.5;y:30.6 }
++                    PathCubic { control1X:18;control1Y:33.6;control2X:10.5;control2Y:29.7;x:8.7;y:23.4 }
++                    PathLine { x:3.5;y:3.5 }
++                }
++            }
++            Rectangle {
++                visible:drop.stateName==="idle"
++                x:12; y:12; width:10; height:6; radius:3
++                rotation:-42
++                color:Qt.alpha(Colours.palette.m3surface,.3)
++            }
++            MaterialIcon {
++                visible:drop.stateName!=="idle" && !drop.thinking
++                anchors.centerIn:parent
++                anchors.horizontalCenterOffset:2
++                anchors.verticalCenterOffset:2
++                color:Colours.palette.m3surface
++                text:drop.stateName==="ready" ? "check" : drop.stateName==="error" ? "priority_high" : drop.listening ? "mic" : drop.stateName==="wait" ? "pause" : "auto_awesome"
++                fill:1
++            }
++            Item {
++                anchors.centerIn:parent
++                anchors.horizontalCenterOffset:2
++                anchors.verticalCenterOffset:2
++                width:16; height:16
++                visible:drop.thinking
++                Shape {
++                    anchors.fill:parent
++                    ShapePath {
++                        strokeWidth:2; capStyle:ShapePath.RoundCap
++                        strokeColor:Colours.palette.m3surface
++                        fillColor:"transparent"
++                        PathAngleArc {centerX:8;centerY:8;radiusX:6;radiusY:6;startAngle:-90;sweepAngle:245}
++                    }
++                }
++                RotationAnimation on rotation {
++                    from:0; to:360
++                    running:drop.thinking && drop.visible && !root.shutter && !root.locked && Tokens.anim.durations.scale>0
++                    loops:Animation.Infinite; duration:1050
++                }
++            }
++        }
++    }
++
++    component CountRing: Item {
++        implicitWidth:32
++        implicitHeight:32
++        Shape {
++            anchors.fill:parent
++            ShapePath {
++                fillColor:"transparent"
++                strokeWidth:2
++                strokeColor:Colours.palette.m3primary
++                capStyle:ShapePath.RoundCap
++                PathAngleArc {
++                    centerX:16; centerY:16;radiusX:14;radiusY:14
++                    startAngle:-90;sweepAngle:root.reviewSeconds*12
++                }
++            }
++        }
++        StyledText {anchors.centerIn:parent;text:root.reviewSeconds;font:Tokens.font.label.small}
++        Accessible.name:"剩余 "+root.reviewSeconds+" 秒，超时取消"
++    }
++
++    component DiveAction: Rectangle {
++        id:button
++        property string glyph:""
++        property string text:""
++        property bool active:false
++        property bool subtle:false
++        property bool tonal:false
++        readonly property color ink: active ? (tonal ? Colours.palette.m3onPrimaryContainer : Colours.palette.m3onPrimary)
++            : control.containsMouse ? Colours.palette.m3onSecondaryContainer : Colours.palette.m3onSurface
++        signal clicked()
++        implicitHeight:34
++        implicitWidth:Math.max(34,buttonTitle.implicitWidth+(glyph ? 20 : 0)+(text ? (glyph ? 24 : 20) : 12))
++        radius:height/2
++        color:active ? (tonal ? Colours.palette.m3primaryContainer : Colours.palette.m3primary)
++            : control.containsMouse ? Colours.palette.m3secondaryContainer : subtle ? "transparent" : Colours.palette.m3surfaceContainerHighest
++        function syncOpacity() { opacity=button.enabled ? 1 : .45 }
++        onEnabledChanged:syncOpacity()
++        Component.onCompleted:syncOpacity()
++        scale:control.pressed ? .95 : 1
++        Behavior on color {ColorAnimation {duration:140}}
++        Behavior on scale {NumberAnimation {duration:115}}
++        activeFocusOnTab:true
++        border.width:activeFocus ? 1 : 0
++        border.color:Colours.palette.m3outline
++        Accessible.role:Accessible.Button
++        Accessible.name:text || glyph
++        Accessible.onPressAction:if (button.enabled) button.clicked()
++        Keys.onReturnPressed:button.clicked()
++        Keys.onSpacePressed:button.clicked()
++        RowLayout {
++            anchors.centerIn:parent
++            width:Math.min(parent.width-8,implicitWidth)
++            spacing:4
++            MaterialIcon {visible:!!button.glyph;text:button.glyph;color:button.ink;fill:button.active ? 1 : 0}
++            StyledText {
++                id:buttonTitle
++                visible:!!button.text
++                text:button.text
++                color:button.ink
++                elide:Text.ElideRight
++                Layout.minimumWidth:0
++                font:Tokens.font.label.medium
++            }
++        }
++        MouseArea {
++            id:control
++            anchors.fill:parent;hoverEnabled:true;cursorShape:Qt.PointingHandCursor
++            onClicked:button.clicked()
++        }
++    }
++
+     property var proposal: null
+     onProposalChanged: {
+-        if (proposal) reviewTimeout.restart()
++        if (proposal) {
++            reviewSeconds=30
++            reviewDeadline=Date.now()+30000
++            reviewTimeout.restart()
++        }
+         else reviewTimeout.stop()
+     }
+     Timer {
+@@ -62,6 +245,9 @@
+         composing=false
+     }
+     function updateTurn(data) {
++        if (data.step===1) clearSteps()
++        if (data.completed) rememberStep(data.completed)
++        if (data.answer) receipt=data.receipt || ""
+         if (data.heard) {heard=data.heard;return true}
+         if (data.clear) {proposal=null;point=[];shutter=false;heard=""}
+         if (data.shutter !== undefined) shutter=data.shutter
+@@ -188,6 +374,7 @@
+     function toggleKey() {
+         if (!go || busy) return
+         secret=hint=""
++        picking=false
+         needKey=!needKey
+         if (needKey) send("keyStatus")
+     }
+@@ -246,6 +433,7 @@
+         picking = false
+         opened = false
+         stop()
++        clearSteps()
+         answer = question = usage = hint = ""
+         needKey = false
+         draft = ""
+@@ -261,6 +449,7 @@
+             box = []
+         }
+         if (cmd === "reset") {
++            clearSteps()
+             answer = question = usage = ""
+             draft = ""
+             secret = ""
+@@ -278,6 +467,7 @@
+     function submit() {
+         if (!draft.trim() || busy || (needKey && !secret.trim())) return
+         if (!readyView) {hint="请先选择画面范围或重新框选";return}
++        clearSteps()
+         resetTurn()
+         note=scopeName+" · 准备中"
+         box = []
+@@ -342,6 +532,7 @@
+         stop()
+         answer=question=usage=""
+         selected=false
++        clearSteps()
+         liveTurns=changes=0
+         resetTurn()
+         phase="live"
+@@ -434,6 +625,7 @@
+         picking=false
+         opened=false
+         overEdge=false
++        clearSteps()
+         peak=seconds=0
+         readyToFinish=false
+         hotword=wake
+@@ -531,121 +723,166 @@
+         WlrLayershell.layer:WlrLayer.Overlay
+         WlrLayershell.exclusionMode:ExclusionMode.Ignore
+         WlrLayershell.keyboardFocus:root.composing ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+-        readonly property bool above: root.previewing && root.viewRect.y+root.viewRect.h*root.point[3]/1000 > screen.height-132
++        readonly property bool reviewMode:!!root.proposal && (root.working || root.executing)
++        readonly property bool problem:root.phase==="notice" || (root.phase==="done" && root.failed)
++        readonly property bool listeningNow:root.hearing || (root.live && root.selected && root.note.includes("正在听"))
++        readonly property string stateName:reviewMode ? "wait" : problem ? "error" : listeningNow ? "listen" : root.phase==="done" ? (root.completedSteps.length ? "ready" : "answer") : "think"
++        readonly property string label:reviewMode ? "等待确认" : problem ? root.note : root.phase==="listening" && !root.hotword && !root.note.includes("已唤醒") ? "正在听写" : root.note
++        readonly property string bubbleText:reviewMode || root.composing || root.previewing ? "" : root.heard
++        readonly property bool above:root.previewing && root.viewRect.y+root.viewRect.h*root.point[3]/1000 > screen.height-implicitHeight-54
+         anchors.bottom:!above
+         anchors.top:above
+         margins.bottom:above ? 0 : 32
+         margins.top:above ? 32 : 0
+-        implicitWidth:Math.min(root.live || root.proposal ? 580 : root.hearing || root.heard ? 480 : 382,screen.width-32)
+-        implicitHeight:64+(review.visible ? review.implicitHeight+16 : root.composing ? 52 : 0)
+-        StyledRect {
+-            id:pill
+-            anchors.fill:parent
+-            radius:26
+-            color:Colours.palette.m3surfaceContainer
+-            border.width:1
+-            border.color:root.hearing ? Colours.palette.m3primary : Colours.palette.m3outlineVariant
+-            RowLayout {
+-                anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top
+-                height:64
+-                anchors.leftMargin:16
+-                anchors.rightMargin:10
+-                spacing:8
+-                MaterialIcon {
+-                    text:root.live || root.executing ? "screen_share" : root.hearing ? "mic" : root.phase==="done" ? "check_circle" : root.phase==="notice" ? "info" : "auto_awesome"
+-                    color:Colours.palette.m3primary
++        implicitWidth:Math.min(root.live || reviewMode ? 492 : root.hearing ? 404 : 408,screen.width-24)
++        implicitHeight:content.implicitHeight
++        ColumnLayout {
++            id:content
++            anchors.left:parent.left;anchors.right:parent.right
++            spacing:8
++            StyledRect {
++                id:bubble
++                visible:!!voicePill.bubbleText
++                Layout.fillWidth:true
++                implicitHeight:spoken.implicitHeight+22
++                radius:18
++                color:Colours.palette.m3surfaceContainerHigh
++                Rectangle {
++                    x:23; y:parent.height-7;width:11;height:11;rotation:45
++                    color:bubble.color
++                }
++                StyledText {
++                    id:spoken
++                    anchors.verticalCenter:parent.verticalCenter
++                    x:16;width:parent.width-32
++                    text:voicePill.bubbleText.length>32 ? "…"+voicePill.bubbleText.slice(-32) : voicePill.bubbleText
++                    wrapMode:Text.Wrap
++                    maximumLineCount:2
++                    elide:Text.ElideRight
++                    font:Tokens.font.body.medium
+                 }
++            }
++            StyledRect {
++                id:pill
++                Layout.fillWidth:true
++                implicitHeight:pillStack.implicitHeight+16
++                radius:voicePill.reviewMode || root.composing ? 19 : 28
++                color:Colours.palette.m3surfaceContainer
++                border.width:1
++                border.color:voicePill.problem ? Colours.palette.m3error : voicePill.reviewMode ? Colours.palette.m3primary : Colours.palette.m3outlineVariant
+                 ColumnLayout {
+-                    Layout.fillWidth:true
+-                    spacing:3
+-                    StyledText {
+-                        Layout.fillWidth:true
+-                        elide:Text.ElideRight
+-                        textFormat:Text.PlainText
+-                        text:root.hearing && root.heard ? root.heard : root.note
+-                    }
+-                    StyledText {
+-                        visible:root.live || root.executing || root.phase==="sending" || root.hearing || root.phase==="finishing" || (root.phase==="done" && !!root.heard)
++                    id:pillStack
++                    anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top
++                    anchors.leftMargin:12; anchors.rightMargin:10;anchors.topMargin:8
++                    spacing:8
++                    RowLayout {
+                         Layout.fillWidth:true
+-                        elide:Text.ElideRight
+-                        textFormat:Text.PlainText
+-                        text:root.heard && !root.hearing ? "听到 · "+root.heard : (root.hearing || root.live ? "豆包 · " : "")+(root.go ? "Go" : "Codex")+" · "+(!root.live ? root.scopeName+(root.trail ? " · "+root.trail : "") : root.liveTurns+"/12 · "+(root.trail || (root.selected ? "选区共享中 · 变化 "+root.changes : "任务期间发送选区")))
+-                        color:Colours.palette.m3onSurfaceVariant
+-                        font:Tokens.font.label.large
++                        spacing:6
++                        Drop {
++                            id:agent
++                            stateName:voicePill.stateName
++                            level:root.hearing ? root.peak : 0
++                        }
++                        ColumnLayout {
++                            spacing:1
++                            Layout.fillWidth:true
++                            StyledText {
++                                Layout.fillWidth:true
++                                text:voicePill.label
++                                font:Tokens.font.label.large
++                                color:voicePill.problem ? Colours.palette.m3error : Colours.palette.m3onSurface
++                                wrapMode:Text.Wrap
++                                maximumLineCount:voicePill.problem ? 2 : 1
++                                elide:Text.ElideRight
++                            }
++                            StyledText {
++                                Layout.fillWidth:true
++                                elide:Text.ElideRight
++                                font:Tokens.font.label.small
++                                color:Colours.palette.m3onSurfaceVariant
++                                text:voicePill.reviewMode ? "超时自动取消" : root.hearing ? (root.hotword ? "本地唤醒" : "豆包云端转写") + "   "+ Math.floor(root.seconds/60)+":"+String(root.seconds%60).padStart(2,"0")
++                                    : (root.go ? (root.live ? "Go" : "OpenCode Go") : "Codex")+"  ·  "+(root.live ? (root.selected ? "选区共享中" : "等待框选")+" · "+root.liveTurns+"/12" : root.scopeName)+(!root.live && root.phase!=="done" && !voicePill.problem && root.completedSteps.length ? "  ·  已执行 "+root.completedSteps.length+" 步" : "")
++                            }
++                        }
++                        Row {
++                            visible:root.hearing && !root.hotword
++                            spacing:3
++                            height:24
++                            Repeater {
++                                model:[.38,.76,1,.64,.86,.48,.29]
++                                Rectangle {
++                                    required property real modelData
++                                    anchors.verticalCenter:parent.verticalCenter
++                                    color:Colours.palette.m3primary
++                                    width:3;radius:1.5
++                                    height:3+20*modelData*root.peak
++                                    Behavior on height {NumberAnimation {duration:82}}
++                                }
++                            }
++                        }
++                        DiveAction {
++                            visible:root.live && root.selected && !voicePill.reviewMode
++                            glyph:root.composing ? "keyboard_hide" : "keyboard"
++                            Accessible.name:"输入或修改当前任务"
++                            onClicked:{root.composing=!root.composing;if(root.composing) Qt.callLater(()=>steering.forceActiveFocus())}
++                        }
++                        DiveAction {
++                            visible:root.live && root.selected && !voicePill.reviewMode
++                            text:"打断"
++                            onClicked:root.interruptLive()
++                        }
++                        DiveAction {
++                            visible:root.hearing || root.phase==="done"
++                            text:root.phase==="done" ? "查看" : root.hotword ? "结束" : "结束发送"
++                            active:!voicePill.problem
++                            onClicked:{
++                                if (root.phase==="done") {root.dismissVoice();root.show()}
++                                else root.finishVoice()
++                            }
++                        }
++                        CountRing {visible:voicePill.reviewMode}
++                        DiveAction {
++                            visible:!voicePill.reviewMode || root.live
++                            glyph:root.live || root.executing || root.phase==="sending" ? "stop" : "close"
++                            text:root.live ? "结束" : ""
++                            Accessible.name:root.live ? "结束共享和收音" : root.hearing ? "取消录音，不发送" : root.working || root.executing ? "停止任务" : "关闭"
++                            onClicked:{
++                                if (root.executing) {root.stop();return}
++                                root.discardAction("已取消，未执行")
++                                if (root.live) root.endLive("会话已结束")
++                                else root.dismissVoice()
++                            }
++                        }
+                     }
+                     RowLayout {
+-                        visible:root.hearing
+-                        StyledRect {
++                        visible:root.composing && !voicePill.reviewMode
++                        UI.Field {
++                            id:steering
+                             Layout.fillWidth:true
+-                            implicitHeight:5
+-                            radius:3
+-                            color:Colours.palette.m3surfaceVariant
+-                            StyledRect {
+-                                height:parent.height
+-                                width:parent.width*root.peak
+-                                radius:3
+-                                color:Colours.palette.m3primary
+-                                Behavior on width { NumberAnimation { duration:85 } }
+-                            }
++                            placeholderText:"输入新要求，回车接替当前步骤"
++                            onAccepted:root.steer()
++                            Keys.onEscapePressed:root.composing=false
+                         }
+-                        StyledText { text:Math.floor(root.seconds/60)+":"+String(root.seconds%60).padStart(2,"0");font:Tokens.font.label.small }
++                        DiveAction {glyph:"arrow_upward";active:true;enabled:!!steering.text.trim();onClicked:root.steer()}
+                     }
+-                }
+-                UI.Action {
+-                    visible:root.live && root.selected && !root.proposal
+-                    glyph:root.composing ? "keyboard_hide" : "keyboard"
+-                    Accessible.name:"输入或修改当前任务"
+-                    onClicked:{root.composing=!root.composing;if(root.composing) Qt.callLater(()=>steering.forceActiveFocus())}
+-                }
+-                UI.Action {
+-                    visible:root.live && root.selected
+-                    text:"打断"
+-                    onClicked:root.interruptLive()
+-                }
+-                UI.Action {
+-                    visible:root.hearing || root.phase==="done"
+-                    text:root.phase==="done" ? "查看" : "结束发送"
+-                    active:true
+-                    onClicked: {
+-                        if (root.phase==="done") {root.dismissVoice();root.show()}
+-                        else root.finishVoice()
+-                    }
+-                }
+-                UI.Action {
+-                    glyph:root.live ? "stop" : "close"
+-                    text:root.live ? "结束" : ""
+-                    subtle:!root.live
+-                    Accessible.name:root.live ? "结束共享和收音" : root.hearing ? "取消录音，不发送" : "关闭"
+-                    onClicked: {
+-                        if (root.executing) {root.stop();return}
+-                        root.discardAction("已取消，未执行")
+-                        if (root.live) root.endLive("会话已结束")
+-                        else root.dismissVoice()
++                    ColumnLayout {
++                        visible:voicePill.reviewMode
++                        Layout.fillWidth:true
++                        Layout.leftMargin:6;Layout.rightMargin:6;Layout.bottomMargin:5
++                        StyledText {
++                            Layout.fillWidth:true
++                            wrapMode:Text.Wrap
++                            text:root.proposal?.text ?? ""
++                            font:Tokens.font.body.medium
++                        }
++                        RowLayout {
++                            Layout.alignment:Qt.AlignRight
++                            DiveAction {text:"取消";onClicked:root.decide(false)}
++                            DiveAction {text:"确认执行";active:true;onClicked:root.decide(true)}
++                        }
+                     }
+                 }
+             }
+-            RowLayout {
+-                visible:root.composing
+-                anchors.left:parent.left;anchors.right:parent.right;anchors.margins:12
+-                y:63
+-                UI.Field {
+-                    id:steering
+-                    Layout.fillWidth:true
+-                    placeholderText:"输入新要求，回车接替当前步骤"
+-                    onAccepted:root.steer()
+-                    Keys.onEscapePressed:root.composing=false
+-                }
+-                UI.Action {glyph:"arrow_upward";active:true;enabled:!!steering.text.trim();onClicked:root.steer()}
+-            }
+-            RowLayout {
+-                id:review
+-                visible:!!root.proposal && (root.working || root.executing)
+-                anchors.left:parent.left;anchors.right:parent.right;anchors.margins:16
+-                y:64
+-                StyledText {Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText;text:root.proposal?.text ?? ""}
+-                UI.Action {text:"取消";onClicked:root.decide(false)}
+-                UI.Action {text:"确认执行";active:true;onClicked:root.decide(true)}
+-            }
+         }
+     }
+     Process {
+@@ -695,7 +932,7 @@
+         Item {
+             id: surface
+             implicitWidth: Math.min(540, (QsWindow.window?.width ?? 960) - 80)
+-            implicitHeight: body.implicitHeight + 36
++            implicitHeight: body.implicitHeight + 32
+             HoverHandler {
+                 onHoveredChanged: root.overBody = hovered
+                 Component.onDestruction: if (hovered) root.overBody = false
+@@ -703,60 +940,109 @@
+             Keys.onEscapePressed: root.close()
+             ColumnLayout {
+                 id: body
+-                x: 18; y: 18
++                x: 18; y: 16
+                 width: parent.width - 36
+-                spacing: 11
++                spacing: 10
+                 RowLayout {
+-                    MaterialIcon { text:"auto_awesome"; color:Colours.palette.m3primary }
+-                    StyledText { text:"MeowDive"; font:Tokens.font.title.medium; Layout.fillWidth:true }
+-                    UI.Action {
+-                        glyph:"push_pin"; active:root.pinned; subtle:true
++                    Layout.fillWidth:true
++                    spacing:5
++                    Drop { Layout.preferredWidth:31;Layout.preferredHeight:31 }
++                    StyledText {text:"MeowDive";font:Tokens.font.title.medium;Layout.fillWidth:true}
++                    DiveAction {
++                        text:"新对话";glyph:"add";subtle:true;enabled:!root.busy
++                        onClicked:root.send("reset")
++                    }
++                    DiveAction {
++                        glyph:"push_pin";active:root.pinned;subtle:true;tonal:true
+                         Accessible.name:root.pinned ? "取消固定" : "固定面板"
+                         onClicked:root.pinned=!root.pinned
+                     }
+-                    UI.Action { text:"新对话"; subtle:true; enabled:!root.busy; onClicked:root.send("reset") }
+-                    UI.Action { glyph:"close"; subtle:true; onClicked: root.close() }
++                    DiveAction {glyph:"close";subtle:true;Accessible.name:"关闭";onClicked:root.close()}
+                 }
+                 RowLayout {
+-                    Repeater {
+-                        model:["Codex","OpenCode Go"]
+-                        UI.Action {
+-                            required property int index
+-                            required property string modelData
+-                            text:modelData
+-                            active:root.go === (index === 1)
+-                            enabled:!root.busy && root.loaded
+-                            onClicked: {
+-                                if (active) return
+-                                const saved=root.draft
+-                                root.send("reset")
+-                                root.go=index===1
+-                                root.save()
+-                                root.draft=saved
++                    Layout.fillWidth:true
++                    spacing:8
++                    StyledRect {
++                        implicitWidth:providers.implicitWidth+6
++                        implicitHeight:36
++                        radius:18
++                        color:Colours.palette.m3surfaceContainerHigh
++                        Row {
++                            id:providers
++                            anchors.centerIn:parent
++                            spacing:2
++                            Repeater {
++                                model:["Codex","OpenCode Go"]
++                                DiveAction {
++                                    required property int index
++                                    required property string modelData
++                                    height:30
++                                    text:modelData
++                                    subtle:true
++                                    active:root.go === (index===1)
++                                    enabled:!root.busy && root.loaded
++                                    onClicked: {
++                                        if (active) return
++                                        const saved=root.draft
++                                        root.send("reset")
++                                        root.go=index===1
++                                        root.save()
++                                        root.draft=saved
++                                    }
++                                }
+                             }
+                         }
+                     }
+-                    Item { Layout.fillWidth:true }
+-                    StyledText {
+-                        text:root.scopeName
+-                        color:Colours.palette.m3primary
+-                        font:Tokens.font.label.medium
++                    StyledRect {
++                        visible:root.go
++                        Layout.fillWidth:true
++                        Layout.minimumWidth:68
++                        implicitHeight:36
++                        radius:18
++                        color:pickerArea.containsMouse || root.picking ? Colours.palette.m3surfaceContainerHighest : Colours.palette.m3surfaceContainer
++                        enabled:!root.busy
++                        activeFocusOnTab:true
++                        Accessible.name:"选择视觉模型 "+modelLabel.text
++                        Accessible.role:Accessible.Button
++                        Accessible.onPressAction:pickerArea.toggle()
++                        Keys.onReturnPressed:pickerArea.toggle()
++                        Keys.onSpacePressed:pickerArea.toggle()
++                        border.width:activeFocus || root.picking ? 1 : 0
++                        border.color:Colours.palette.m3primary
++                        RowLayout {
++                            anchors.fill:parent;anchors.leftMargin:12;anchors.rightMargin:10;spacing:3
++                            StyledText {
++                                id:modelLabel
++                                Layout.fillWidth:true;Layout.minimumWidth:0
++                                font:Tokens.font.label.medium;elide:Text.ElideRight
++                                text:root.models[root.modelId] || "选择模型"
++                            }
++                            MaterialIcon {text:root.picking ? "expand_less" : "expand_more";color:Colours.palette.m3onSurfaceVariant}
++                        }
++                        MouseArea {
++                            id:pickerArea
++                            anchors.fill:parent
++                            hoverEnabled:true;cursorShape:Qt.PointingHandCursor
++                            function toggle() {
++                                if (!enabled) return
++                                if (root.needKey) root.hint=""
++                                root.picking=!root.picking
++                                if (root.picking) Qt.callLater(()=>search.forceActiveFocus())
++                            }
++                            onClicked:toggle()
++                        }
+                     }
+-                }
+-                RowLayout {
+-                    visible: root.go
+-                    UI.Action {
+-                        glyph:"key"; text:"密钥"; active:root.needKey
++                    DiveAction {
++                        visible:root.go;glyph:"key";active:root.needKey;tonal:true
++                        Accessible.name:"编辑 OpenCode Go 密钥"
+                         enabled:!root.busy
+                         onClicked:root.toggleKey()
+                     }
+-                    StyledText { text:"视觉模型"; color:Colours.palette.m3onSurfaceVariant; Layout.fillWidth:true }
+-                    UI.Action {
+-                        enabled: !root.busy
+-                        text:root.models[root.modelId] || "选择模型"
+-                        glyph:root.picking ? "expand_less" : "expand_more"
+-                        active:root.picking
+-                        onClicked:{root.picking=!root.picking; if (root.picking) Qt.callLater(()=>search.forceActiveFocus())}
++                    StyledText {
++                        visible:!root.go
++                        Layout.fillWidth:true;horizontalAlignment:Text.AlignRight
++                        color:Colours.palette.m3onSurfaceVariant;font:Tokens.font.label.medium
++                        text:"ChatGPT 订阅"
+                     }
+                 }
+                 ColumnLayout {
+@@ -818,7 +1104,7 @@
+                                     onClicked:root.choose(row.modelData)
+                                 }
+                             }
+-                            UI.Action {
++                            DiveAction {
+                                 glyph:"star"
+                                 active:root.favorites.includes(row.modelData)
+                                 subtle:true
+@@ -829,82 +1115,121 @@
+                     }
+                 }
+                 StyledRect {
+-                    visible: !root.picking
++                    id:answerCard
++                    visible:!!root.answer && !root.picking && !root.needKey
+                     Layout.fillWidth:true
+-                    implicitHeight:86
+-                    color:Colours.tPalette.m3surfaceContainerHigh
+-                    radius:Tokens.rounding.medium
++                    color:Colours.palette.m3surfaceContainer
++                    radius:19
++                    implicitHeight:answerFlow.implicitHeight+22
+                     ColumnLayout {
+-                        anchors.centerIn:parent
+-                        spacing:7
++                        id:answerFlow
++                        anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top
++                        anchors.leftMargin:14;anchors.rightMargin:14;anchors.topMargin:12
++                        spacing:8
+                         RowLayout {
+-                            Layout.alignment:Qt.AlignHCenter
+-                            Repeater {
+-                                model:[["screen","desktop_windows","当前屏"],["region","screenshot_region","框选"],["off","chat_bubble_outline","仅文字"]]
+-                                UI.Action {
+-                                    required property var modelData
+-                                    active:root.visionMode===modelData[0]
+-                                    text:active && modelData[0]==="region" && root.selectedArea ? "重新框选" : modelData[2]
+-                                    glyph:modelData[1]
+-                                    enabled:root.loaded && !root.busy
+-                                    onClicked:root.chooseView(modelData[0])
+-                                }
++                            Layout.fillWidth:true
++                            visible:!!root.question
++                            spacing:7
++                            MaterialIcon {text:"chat_bubble_outline";color:Colours.palette.m3primary}
++                            StyledText {
++                                text:root.question
++                                Layout.fillWidth:true
++                                color:Colours.palette.m3primary
++                                font:Tokens.font.label.large
++                                elide:Text.ElideRight
+                             }
+                         }
+-                        StyledText {
+-                            Layout.alignment:Qt.AlignHCenter
+-                            font:Tokens.font.label.medium
+-                            color:Colours.palette.m3onSurfaceVariant
+-                            text:root.visionMode==="off" ? "文字与单次听写均不附图" : root.visionMode==="screen" ? "文字和听写每步附当前屏 · 请留意隐私内容"
+-                                : root.selectedArea ? "仅发送选区 · "+root.selectedArea[4]+" × "+root.selectedArea[5]+" · 每步刷新" : "请重新框选，未选定前不会发送"
++                        Flickable {
++                            id:scroll
++                            Connections {target:root;function onAnswerChanged(){scroll.contentY=0}}
++                            Layout.fillWidth:true
++                            readonly property real maxBody:Math.max(56,Math.min(175,(surface.QsWindow.window?.screen?.height ?? 900)-530-(root.expandedSteps ? root.completedSteps.length*26 : 0)))
++                            readonly property real lineSize:reply.implicitHeight/Math.max(1,reply.lineCount)
++                            implicitHeight:reply.implicitHeight<=maxBody ? reply.implicitHeight : Math.floor(maxBody/Math.max(1,lineSize))*lineSize
++                            clip:true
++                            contentWidth:width
++                            contentHeight:reply.implicitHeight
++                            boundsBehavior:Flickable.StopAtBounds
++                            Controls.ScrollBar.vertical:Controls.ScrollBar {policy:scroll.contentHeight>scroll.height ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff}
++                            StyledText {
++                                id:reply
++                                width:scroll.width-9
++                                text:root.answer
++                                color:root.failed ? Colours.palette.m3error : Colours.palette.m3onSurface
++                                wrapMode:Text.Wrap
++                                font:Tokens.font.body.medium
++                            }
+                         }
+-                    }
+-                }
+-                Flickable {
+-                    id: scroll
+-                    Connections { target: root; function onAnswerChanged() { scroll.contentY = 0 } }
+-                    visible:!!root.answer && !root.picking
+-                    Layout.fillWidth:true
+-                    implicitHeight:Math.min(reply.implicitHeight, Math.max(80,(surface.QsWindow.window?.screen?.height ?? 900)-620),200)
+-                    clip:true
+-                    contentWidth:width
+-                    contentHeight:reply.implicitHeight
+-                    boundsBehavior:Flickable.StopAtBounds
+-                    Controls.ScrollBar.vertical: Controls.ScrollBar {}
+-                    ColumnLayout {
+-                        id: reply
+-                        width:parent.width-12
+-                        StyledText {
+-                            text:root.question
+-                            textFormat:Text.PlainText
++                        Rectangle {Layout.fillWidth:true;implicitHeight:1;color:Colours.palette.m3outlineVariant;opacity:.6}
++                        RowLayout {
++                            visible:(!!root.receipt && root.receipt!==root.answer) || !!root.completedSteps.length
+                             Layout.fillWidth:true
+-                            color:Colours.palette.m3primary
+-                            elide:Text.ElideRight
++                            spacing:6
++                            MaterialIcon {
++                                text:root.failed ? "error_outline" : root.completedSteps.length ? "check_circle" : "info"
++                                color:root.failed ? Colours.palette.m3error : Colours.palette.m3tertiary
++                            }
++                            StyledText {
++                                Layout.fillWidth:true
++                                elide:Text.ElideRight
++                                color:root.failed ? Colours.palette.m3error : Colours.palette.m3onSurface
++                                font:Tokens.font.label.medium
++                                text:root.receipt && root.receipt!==root.answer ? root.receipt : "已执行 "+root.completedSteps.length+" 步"
++                            }
++                            DiveAction {
++                                visible:root.completedSteps.length>0
++                                glyph:root.expandedSteps ? "expand_less" : "expand_more"
++                                text:"步骤";subtle:true
++                                implicitHeight:27
++                                Accessible.name:root.expandedSteps ? "收起步骤" : "展开已执行步骤"
++                                onClicked:root.expandedSteps=!root.expandedSteps
++                            }
+                         }
+-                        StyledText {
+-                            text:root.answer
+-                            textFormat:Text.PlainText
++                        ColumnLayout {
++                            visible:root.expandedSteps && root.completedSteps.length>0
++                            spacing:3
++                            Layout.leftMargin:5
++                            Repeater {
++                                model:root.completedSteps
++                                RowLayout {
++                                    required property int index
++                                    required property string modelData
++                                    Layout.fillWidth:true;spacing:9
++                                    StyledText {
++                                        text:index+1
++                                        font:Tokens.font.label.small
++                                        color:Colours.palette.m3primary
++                                    }
++                                    StyledText {
++                                        text:modelData
++                                        font:Tokens.font.label.medium;elide:Text.ElideRight
++                                        Layout.fillWidth:true;color:Colours.palette.m3onSurfaceVariant
++                                    }
++                                }
++                            }
++                        }
++                        RowLayout {
+                             Layout.fillWidth:true
+-                            wrapMode:Text.Wrap
+-                            font:Tokens.font.body.medium
++                            StyledText {
++                                Layout.fillWidth:true;elide:Text.ElideRight
++                                text:root.usage
++                                font:Tokens.font.label.small
++                                color:Colours.palette.m3onSurfaceVariant
++                            }
++                            DiveAction {visible:root.canMark;enabled:!root.busy;text:"标注";glyph:"crop_free";subtle:true;onClicked:{root.marking=true;expire.restart()}}
++                            DiveAction {text:root.action==="speak" ? "停止" : "朗读";visible:!root.proposal;glyph:root.action==="speak" ? "stop" : "volume_up";subtle:true;enabled:!root.busy || root.action==="speak";onClicked:{if(root.action==="speak") root.stop();else root.send("speak",{text:root.answer})}}
+                         }
+                     }
+                 }
+                 RowLayout {
+-                    visible:!!root.answer && !root.picking
+-                    StyledText { Layout.fillWidth:true; elide:Text.ElideRight; text:root.usage; color:Colours.palette.m3onSurfaceVariant }
+-                    UI.Action { visible:root.canMark; enabled:!root.busy; text:"标注"; glyph:"crop_free"; onClicked:{root.marking=true;expire.restart()} }
+-                    UI.Action { text:"朗读"; visible:!root.proposal; glyph:"volume_up"; enabled:!root.busy; onClicked:root.send("speak",{text:root.answer}) }
+-                }
+-                RowLayout {
+                     visible:!!root.proposal && !root.working
+                     Layout.fillWidth:true
+                     StyledText { Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText;text:root.proposal?.text ?? "" }
+-                    UI.Action {text:"取消";onClicked:root.decide(false)}
+-                    UI.Action {text:"确认执行";active:true;onClicked:root.decide(true)}
++                    DiveAction {text:"取消";onClicked:root.decide(false)}
++                    DiveAction {text:"确认执行";active:true;onClicked:root.decide(true)}
+                 }
+                 RowLayout {
+-                    visible:root.go && root.needKey
++                    visible:root.go && root.needKey && !root.picking
+                     Layout.fillWidth:true
+                     UI.Field {
+                         id:token
+@@ -918,46 +1243,117 @@
+                         enabled:!root.busy
+                         onAccepted:root.updateKey(false)
+                     }
+-                    UI.Action {
++                    DiveAction {
+                         text:"保存"; active:true
+                         enabled:!root.busy && !!root.secret.trim()
+                         onClicked:root.updateKey(false)
+                     }
+-                    UI.Action {
++                    DiveAction {
+                         text:"恢复原凭据"; visible:root.customKey
+                         enabled:!root.busy
+                         onClicked:root.updateKey(true)
+                     }
+                 }
+-                UI.Field {
+-                    id: ask
+-                    text: root.draft
+-                    onTextEdited: root.draft = text
++                StyledRect {
++                    id:composer
+                     Layout.fillWidth:true
+-                    placeholderText:"输入桌面指令或提问…"
+-                    enabled:!root.busy
+-                    onActiveFocusChanged:if (activeFocus) root.pinned=true
+-                    onAccepted:root.submit()
+-                    Keys.onEscapePressed:root.close()
++                    visible:!root.picking
++                    implicitHeight:inputStack.implicitHeight+18
++                    radius:20
++                    color:Colours.palette.m3surfaceContainerHigh
++                    border.width:ask.activeFocus ? 1 : 0
++                    border.color:Colours.palette.m3primary
++                    ColumnLayout {
++                        id:inputStack
++                        anchors.left:parent.left;anchors.right:parent.right;anchors.top:parent.top
++                        anchors.leftMargin:10;anchors.rightMargin:10;anchors.topMargin:8
++                        spacing:6
++                        RowLayout {
++                            Layout.fillWidth:true
++                            UI.Field {
++                                id:ask
++                                text:root.draft
++                                onTextEdited:root.draft=text
++                                Layout.fillWidth:true
++                                Layout.minimumWidth:60
++                                leftPadding:6;rightPadding:6
++                                background:Item {}
++                                font:Tokens.font.body.medium
++                                placeholderText:"想让我做什么？"
++                                enabled:!root.busy
++                                onActiveFocusChanged:if(activeFocus) root.pinned=true
++                                onAccepted:root.submit()
++                                Keys.onEscapePressed:root.close()
++                            }
++                            DiveAction {
++                                text:root.busy ? "停止" : root.needKey ? "仅本次发送" : ""
++                                glyph:root.busy ? "stop" : "arrow_upward"
++                                Accessible.name:root.busy ? "停止" : root.needKey ? "仅本次发送" : "发送"
++                                active:true
++                                enabled:!root.stopping && (root.busy || (root.readyView && !!ask.text.trim() && (!root.needKey || !!token.text.trim())))
++                                onClicked:{if(root.busy) root.stop();else root.submit()}
++                            }
++                        }
++                        RowLayout {
++                            Layout.fillWidth:true;spacing:2
++                            Repeater {
++                                model:[["screen","desktop_windows","当前屏"],["region","screenshot_region","框选"],["off","chat_bubble_outline","仅文字"]]
++                                DiveAction {
++                                    required property var modelData
++                                    active:root.visionMode===modelData[0]
++                                    text:active && modelData[0]==="region" && root.selectedArea ? "重选" : modelData[2]
++                                    glyph:modelData[1]
++                                    enabled:root.loaded && !root.busy
++                                    subtle:true;tonal:true
++                                    implicitHeight:30
++                                    onClicked:root.chooseView(modelData[0])
++                                }
++                            }
++                            StyledText {
++                                Layout.fillWidth:true
++                                horizontalAlignment:Text.AlignRight
++                                font:Tokens.font.label.small
++                                elide:Text.ElideRight
++                                color:root.readyView ? Colours.palette.m3onSurfaceVariant : Colours.palette.m3error
++                                text:!root.loaded ? "读取中" : root.visionMode==="off" ? "不附带截图" : root.visionMode==="screen" ? "每步发送当前屏" : root.selectedArea ? "每步发送 "+root.selectedArea[4]+" × "+root.selectedArea[5] : "请重新框选"
++                            }
++                        }
++                    }
+                 }
+                 RowLayout {
+-                    UI.Action { text:"说话"; glyph:"mic"; enabled:root.readyView && !root.needKey && !root.busy; onClicked:root.beginVoice(false) }
+-                    UI.Action { text:"实时会话"; glyph:"screen_share"; enabled:!root.needKey && root.loaded && !root.busy; onClicked:root.startLive() }
+-                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:root.readyView && !root.needKey && !root.busy; onClicked:root.beginVoice(true) }
+-                    Item { Layout.fillWidth:true }
+-                    UI.Action {
+-                        text:root.busy ? "停止" : root.needKey ? "仅本次发送" : "发送"
+-                        glyph:root.busy ? "stop" : "arrow_upward"
+-                        active:true
+-                        enabled:!root.stopping && (root.busy || (root.readyView && !!ask.text.trim() && (!root.needKey || !!token.text.trim())))
+-                        onClicked: { if (root.busy) root.stop(); else root.submit() }
++                    visible:!root.picking && !root.needKey
++                    Layout.fillWidth:true
++                    spacing:4
++                    DiveAction {text:"说话";glyph:"mic";active:true;enabled:root.readyView && !root.busy;onClicked:root.beginVoice(false)}
++                    DiveAction {text:"实时会话";glyph:"screen_share";subtle:true;enabled:root.loaded && !root.busy;onClicked:root.startLive()}
++                    DiveAction {text:"唤醒";glyph:"hearing";subtle:true;enabled:root.readyView && !root.busy;onClicked:root.beginVoice(true)}
++                    Item {Layout.fillWidth:true}
++                    StyledText {
++                        color:Colours.palette.m3onSurfaceVariant
++                        font:Tokens.font.label.small
++                        text:"豆包云端识别"
++                    }
++                    StyledRect {
++                        visible:root.shortcutReady
++                        implicitHeight:24;implicitWidth:shortcutHint.implicitWidth+14
++                        radius:7
++                        border.width:1;border.color:Colours.palette.m3outlineVariant
++                        StyledText {
++                            id:shortcutHint
++                            anchors.centerIn:parent
++                            font:Tokens.font.label.small
++                            text:"右 Ctrl ×2"
++                        }
+                     }
+                 }
+                 StyledText {
++                    visible:!!text
+                     Layout.fillWidth:true
+                     wrapMode:Text.Wrap
+-                    color:root.listening ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+-                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : (root.shortcutReady ? "语音经 Vinput 豆包云端转写 · 双击右 Ctrl 打断" : "本地唤醒后用豆包云端转写 · 默认关闭"))
++                    font:Tokens.font.label.medium
++                    color:Colours.palette.m3onSurfaceVariant
++                    text:root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global")
++                        : (root.hint===root.receipt || root.hint===root.trail || root.hint.startsWith("本次语音 · ")) && !!root.answer && !root.needKey ? "" : root.hint
+                 }
+             }
+         }

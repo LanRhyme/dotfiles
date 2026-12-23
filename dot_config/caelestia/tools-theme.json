@@ -1,0 +1,50 @@
+{
+  "base": [
+    "surface",
+    "0e0d0c"
+  ],
+  "ink": [
+    "onSurface",
+    "e5e1dd"
+  ],
+  "soft": [
+    "onSurfaceVariant",
+    "d2cdc7"
+  ],
+  "accent": [
+    "primary",
+    "d7c599"
+  ],
+  "onAccent": [
+    "onPrimary",
+    "3a2f0f"
+  ],
+  "box": [
+    "surfaceContainerHigh",
+    "2c2a26"
+  ],
+  "selected": [
+    "secondaryContainer",
+    "4f4838"
+  ],
+  "onSelected": [
+    "onSecondaryContainer",
+    "c2b7a3"
+  ],
+  "tile": [
+    "surfaceContainerLow",
+    "1d1b18"
+  ],
+  "line": [
+    "outlineVariant",
+    "4b463c"
+  ],
+  "mint": [
+    "tertiary",
+    "becba7"
+  ],
+  "folder": [
+    "primaryContainer",
+    "b4a379"
+  ]
+}

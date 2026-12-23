@@ -1,0 +1,116 @@
+{
+  "paths": {
+    "wallpaperDir": "/home/lanrhyme/图片/WallPapers"
+  },
+  "general": {
+    "idle": {
+      "timeouts": [
+        {
+          "timeout": 6000,
+          "idleAction": "dpms off",
+          "returnAction": "dpms on"
+        }
+      ]
+    },
+    "language": "zh_CN"
+  },
+  "bar": {
+    "tray": {
+      "compact": true
+    },
+    "workspaces": {
+      "showWindows": false,
+      "showWindowsOnSpecialWorkspaces": false,
+      "showUnoccupied": false
+    },
+    "entries": [
+      {
+        "id": "logo",
+        "enabled": true
+      },
+      {
+        "id": "workspaces",
+        "enabled": true
+      },
+      {
+        "id": "activeWindow",
+        "enabled": true
+      },
+      {
+        "id": "spacer",
+        "enabled": true
+      },
+      {
+        "id": "clock",
+        "enabled": true
+      },
+      {
+        "id": "spacer",
+        "enabled": true
+      },
+      {
+        "id": "tray",
+        "enabled": true
+      },
+      {
+        "id": "statusIcons",
+        "enabled": true
+      },
+      {
+        "id": "power",
+        "enabled": true
+      }
+    ],
+    "clock": {
+      "showDate": false,
+      "showIcon": false,
+      "showSeconds": false
+    },
+    "statusIcons": [
+      {
+        "id": "lockStatus",
+        "enabled": true
+      },
+      {
+        "id": "audio",
+        "enabled": false
+      },
+      {
+        "id": "microphone",
+        "enabled": false
+      },
+      {
+        "id": "kbLayout",
+        "enabled": true
+      },
+      {
+        "id": "network",
+        "enabled": true
+      },
+      {
+        "id": "bluetooth",
+        "enabled": true
+      },
+      {
+        "id": "battery",
+        "enabled": true
+      }
+    ]
+  },
+  "services": {
+    "weatherLocation": "宁波"
+  },
+  "launcher": {
+    "hiddenApps": [
+      "menu.kando.Kando",
+      "io.github.jswysnemc.MarkShot",
+      "jconsole-java21-openjdk",
+      "jshell-java21-openjdk",
+      "org.phosphor_works.Facet",
+      "org.phosphor_works.PlasmaZones.Editor",
+      "DaVinciControlPanelsSetup",
+      "blackmagicraw-speedtest",
+      "blackmagicraw-player"
+    ]
+  }
+}

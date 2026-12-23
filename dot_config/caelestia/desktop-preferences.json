@@ -1,0 +1,16 @@
+{
+  "copy": true,
+  "ime": true,
+  "media": true,
+  "power": true,
+  "device": true,
+  "download": true,
+  "agent": true,
+  "compact": true,
+  "hideFullscreen": true,
+  "delay": 100,
+  "thumbs": true,
+  "bounce": true,
+  "tempo": 100,
+  "warm": 60
+}
