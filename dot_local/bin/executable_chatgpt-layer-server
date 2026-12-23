@@ -12,4 +12,5 @@ export XAUTHORITY="$base/authority"
 : > "$XAUTHORITY"
 printf 'add :%s . %s\n' "$n" "$(mcookie)" | /usr/bin/xauth -q
 printf ':%s\n' "$n" > "$base/display"
+export CHATGPT_DROP_DISPLAY=":$n"
 exec "$HOME/.local/opt/chatgpt-layer/xwayland-satellite" ":$n" -auth "$XAUTHORITY" -nolisten tcp

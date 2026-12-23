@@ -41,7 +41,7 @@ index d3bf003..7b3e736 100644
      fn set_fullscreen(&mut self, window: x::Window, fullscreen: bool);
      fn focus_window(&mut self, window: x::Window, output_name: Option<String>);
 diff --git a/src/server/clientside.rs b/src/server/clientside.rs
-index 664c909..95b5aa9 100644
+index 664c909..defad31 100644
 --- a/src/server/clientside.rs
 +++ b/src/server/clientside.rs
 @@ -287,6 +287,9 @@ macro_rules! push_events {
@@ -54,6 +54,125 @@ index 664c909..95b5aa9 100644
  push_events!(XdgSurface);
  push_events!(XdgToplevel);
  push_events!(XdgPopup);
+@@ -437,6 +440,35 @@ impl Dispatch<ZwpTabletPadGroupV2, LateInitObjectKey<ZwpTabletPadGroupV2>> for M
+ 
+ delegate_data_device!(MyWorld);
+ 
++impl MyWorld {
++    // SCTK updates the offer coordinates on every motion, including scaled outputs.
++    fn file_target(
++        &self,
++        offer: &smithay_client_toolkit::data_device_manager::data_offer::DragOffer,
++    ) -> Option<(x::Window, i32, i32)> {
++        if !offer.with_mime_types(|types| types.iter().any(|m| m == "text/uri-list")) {
++            return None;
++        }
++        let entity = *offer.surface.data::<Entity>()?;
++        let mut query = self
++            .world
++            .query_one::<(
++                &super::SurfaceRole,
++                &super::event::SurfaceScaleFactor,
++                &x::Window,
++            )>(entity)
++            .ok()?;
++        let (super::SurfaceRole::Toplevel(_), scale, window) = query.get()? else {
++            return None;
++        };
++        Some((
++            *window,
++            (offer.x * scale.0).round() as i32,
++            (offer.y * scale.0).round() as i32,
++        ))
++    }
++}
++
+ impl DataDeviceHandler for MyWorld {
+     fn selection(
+         &mut self,
+@@ -450,10 +482,56 @@ impl DataDeviceHandler for MyWorld {
+ 
+     fn drop_performed(
+         &mut self,
+-        _: &wayland_client::Connection,
++        conn: &wayland_client::Connection,
+         _: &wayland_client::QueueHandle<Self>,
+-        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
++        device: &wayland_client::protocol::wl_data_device::WlDataDevice,
+     ) {
++        use std::os::fd::OwnedFd;
++        use std::process::Command;
++        use xcb::Xid;
++        let Some(offer) = device.data::<DataDeviceData>().and_then(|d| d.drag_offer()) else {
++            return;
++        };
++        let Some((window, x, y)) = self.file_target(&offer) else {
++            return;
++        };
++        let Some(display) = std::env::var_os("CHATGPT_DROP_DISPLAY") else {
++            return;
++        };
++        let Some(home) = std::env::var_os("HOME") else {
++            return;
++        };
++        let Ok(pipe) = offer.receive("text/uri-list".into()) else {
++            offer.destroy();
++            return;
++        };
++        let _ = conn.flush();
++        // Keep pipe reads and Xdnd negotiation off the compositor event loop.
++        let connection = conn.clone();
++        let _ = std::thread::Builder::new()
++            .name("file-drop".into())
++            .spawn(move || {
++                let result = Command::new("/usr/bin/python3")
++                    .arg("-I")
++                    .arg(std::path::PathBuf::from(home).join(".config/chatgpt-layer/drop.py"))
++                    .args([
++                        window.resource_id().to_string(),
++                        x.to_string(),
++                        y.to_string(),
++                    ])
++                    .env("DISPLAY", display)
++                    .stdin(OwnedFd::from(pipe))
++                    .status();
++                if offer.inner().is_alive() {
++                    if result.is_ok_and(|status| status.success()) {
++                        offer.finish();
++                    } else {
++                        log::warn!("Local file drop declined");
++                    }
++                    offer.destroy();
++                    let _ = connection.flush();
++                }
++            });
+     }
+ 
+     fn motion(
+@@ -478,11 +556,22 @@ impl DataDeviceHandler for MyWorld {
+         &mut self,
+         _: &wayland_client::Connection,
+         _: &wayland_client::QueueHandle<Self>,
+-        _: &wayland_client::protocol::wl_data_device::WlDataDevice,
++        device: &wayland_client::protocol::wl_data_device::WlDataDevice,
+         _: f64,
+         _: f64,
+         _: &wayland_client::protocol::wl_surface::WlSurface,
+     ) {
++        use wayland_client::protocol::wl_data_device_manager::DndAction;
++        let Some(offer) = device.data::<DataDeviceData>().and_then(|d| d.drag_offer()) else {
++            return;
++        };
++        if std::env::var_os("CHATGPT_DROP_DISPLAY").is_some() && self.file_target(&offer).is_some()
++        {
++            offer.set_actions(DndAction::Copy, DndAction::Copy);
++            offer.accept_mime_type(offer.serial, Some("text/uri-list".into()));
++        } else {
++            offer.accept_mime_type(offer.serial, None);
++        }
+     }
+ }
+ 
 diff --git a/src/server/dispatch.rs b/src/server/dispatch.rs
 index 3815022..860fa5c 100644
 --- a/src/server/dispatch.rs

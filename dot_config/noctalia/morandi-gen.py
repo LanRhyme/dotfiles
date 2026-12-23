@@ -2955,6 +2955,59 @@ def write_prism_plus(palette):
         print(f"Prism Plus: {exc}", file=sys.stderr)
 
 
+def write_qq_drag(palette):
+    """Replace only the known transparent QQ placeholder or our own icon."""
+    from hashlib import sha256
+    from io import BytesIO
+    from tempfile import NamedTemporaryFile
+
+    root = Path.home() / ".config/QQ/versions"
+    if not (root / "config.json").is_file():
+        return
+    try:
+        from PIL import Image, ImageDraw, PngImagePlugin
+        version = json.loads((root / "config.json").read_text())["curVersion"]
+        if not re.fullmatch(r"[0-9.]+-[0-9]+", version):
+            return
+        target = root / version / "resource/drag.png"
+        if not target.is_file() or target.is_symlink() or root.resolve() not in target.resolve().parents:
+            return
+        old = target.read_bytes()
+        original = "cbf0bfeef6862daf385e502e79b4f1bfdb47239095dafdad747a20efde9ac33a"
+        if sha256(old).hexdigest() != original:
+            with Image.open(BytesIO(old)) as im:
+                if im.info.get("Generator") != "morandi-qq-drag":
+                    return
+        else:
+            backup = Path.home() / ".local/state/morandi/qq" / version / "drag.png"
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            if not backup.exists():
+                backup.write_bytes(old)
+            if sha256(backup.read_bytes()).hexdigest() != original:
+                return
+
+        accent = "#" + palette["primary"].lstrip("#")
+        base = "#" + palette.get("surface", palette.get("base")).lstrip("#")
+        im = Image.new("RGBA", (256, 224))
+        draw = ImageDraw.Draw(im)
+        draw.rounded_rectangle((12, 16, 214, 178), 34, fill=base, outline=accent, width=10)
+        draw.ellipse((47, 47, 80, 80), fill=accent)
+        draw.polygon([(35, 148), (86, 94), (111, 118), (151, 71), (192, 119), (192, 148)], fill=accent)
+        draw.ellipse((140, 108, 246, 214), fill=accent, outline=base, width=9)
+        draw.line((168, 161, 218, 161), fill=base, width=12)
+        draw.line((193, 136, 193, 186), fill=base, width=12)
+        meta = PngImagePlugin.PngInfo()
+        meta.add_text("Generator", "morandi-qq-drag")
+        data = BytesIO()
+        im.resize((64, 56), Image.Resampling.LANCZOS).save(data, "PNG", pnginfo=meta)
+        if old != data.getvalue():
+            with NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                tmp.write(data.getvalue())
+            Path(tmp.name).replace(target)
+    except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        print("QQ drag icon skipped:", exc, file=sys.stderr)
+
+
 def prism_from_caelestia(values):
     colors = {re.sub(r"(?<!^)([A-Z])", r"_\1", k).lower(): "#" + v.lstrip("#")
               for k, v in values.items() if isinstance(v, str)}
@@ -2966,6 +3019,7 @@ def prism_from_caelestia(values):
     palette.update(base=colors["surface"], text=colors["on_surface"],
                    mantle=colors["surface_container_lowest"], surface0=colors["surface_variant"])
     write_prism_plus(palette)
+    write_qq_drag(palette)
 
 
 def write_caelestia(palette, colors):
@@ -3121,7 +3175,11 @@ def main():
     parser.add_argument("--noctalia-preset", type=Path, metavar="TOML",
                         help="Apply the left bar and panel preset once to a Noctalia settings file")
     parser.add_argument("--nautilus-only", action="store_true")
+    parser.add_argument("--qq-drag-only", action="store_true")
     args = parser.parse_args()
+    if args.qq_drag_only:
+        scheme = Path.home() / ".local/state/caelestia/scheme.json"
+        return write_qq_drag(json.loads(scheme.read_text())["colours"])
     if args.nautilus_only:
         return write_nautilus()
     if args.caelestia_catalog or args.caelestia_apply:
@@ -3181,6 +3239,7 @@ def main():
     if args.dms_only:
         return
     write_prism_plus(palette)
+    write_qq_drag(palette)
     write_niri(palette)
     write_hyprland(palette)
     write_mango(palette)
