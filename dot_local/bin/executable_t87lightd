@@ -20,6 +20,7 @@ import json
 import os
 import signal
 import sys
+import subprocess
 import time
 from pathlib import Path
 
@@ -90,6 +91,54 @@ def gui_active():
         return False
 
 
+AC_ONLINE = Path("/sys/class/power_supply/AC/online")
+SHELL_DIR = Path.home() / ".local/opt/caelestia-niri/run"
+
+
+class FramePolicy:
+    """Sample power and lock status without blocking the frame timer."""
+
+    def __init__(self):
+        self.battery = self.locked = False
+        self.power_due = self.lock_due = 0
+        self.probe = None
+
+    def update(self, now):
+        if now >= self.power_due:
+            self.power_due = now + 2
+            try:
+                self.battery = AC_ONLINE.read_text().strip() == "0"
+            except OSError:
+                self.battery = False
+        if self.probe is not None:
+            if self.probe.poll() is not None:
+                with self.probe.stdout as pipe:
+                    self.locked = self.probe.returncode == 0 and pipe.read().strip() == b"true"
+                self.probe = None
+            elif now >= self.deadline:
+                self.probe.kill()
+        if self.probe is None and now >= self.lock_due:
+            self.lock_due = now + (3 if self.locked else 10)
+            self.deadline = now + 2
+            try:
+                self.probe = subprocess.Popen(
+                    ["/usr/bin/qs", "-p", str(SHELL_DIR), "ipc", "call", "lock", "isLocked"],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            except OSError:
+                self.locked = False
+
+    def fps(self, configured):
+        cap = 5 if self.locked else 20 if self.battery else 60
+        return min(cap, max(1, int(configured)))
+
+    def close(self):
+        if self.probe is not None:
+            self.probe.kill()
+            self.probe.wait()
+            self.probe.stdout.close()
+            self.probe = None
+
+
 class Engine:
     """设备 + 灯效，界面和托盘共用这一套"""
 
@@ -101,6 +150,9 @@ class Engine:
         self.effect = None
         self.effect_name = None
         self.t0 = self.last = time.time()
+        self.policy = FramePolicy()
+        self.static_sent = False
+        self.yielding = False
         self.fps_seen = 0
         self.frames = 0
         self.reader = None
@@ -118,6 +170,7 @@ class Engine:
 
     def open_panel(self):
         try:
+            self.static_sent = False
             self.panel = core.Panel(fps=int(self.cfg.get("fps", 30)))
             log(f"设备 {self.panel.path}")
             return True
@@ -150,6 +203,7 @@ class Engine:
                           speed=float(self.cfg["speed"]),
                           brightness=float(self.cfg["brightness"]),
                           params=self.cfg["params"].get(cls.name, {}))
+        self.static_sent = False
         self.effect.reset()
         self.effect_name = cls.name
         self.t0 = self.last = time.time()
@@ -160,6 +214,7 @@ class Engine:
         now_m = self._mtime()
         if now_m == self.cfg_mtime:
             return False
+        self.static_sent = False
         self.cfg = load_cfg()
         if self.panel:
             self.panel.delay = 1.0 / max(1, int(self.cfg.get("fps", 30)))
@@ -191,13 +246,22 @@ class Engine:
         self._build_effect()
         log(f"轮播 → {self.label()}")
 
+    def interval_ms(self):
+        if not self.panel or self.yielding or not self.cfg.get("running", True):
+            return 250
+        if self.static_sent and self.reader is None:
+            return 250
+        return int(1000 / self.policy.fps(self.cfg.get("fps", 30)))
+
     def push(self):
         now = time.time()
         dt = now - self.last
         self.last = now
         if not self.cfg.get("running", True):
             return False
-        if gui_active():
+        self.yielding = gui_active()
+        if self.yielding:
+            self.static_sent = False
             self.t0 += dt
             return False
         if not self.panel:
@@ -206,6 +270,13 @@ class Engine:
             self._last_try = now
             if not self.open_panel():
                 return False
+        static = self.effect_name in ("solid", "off")
+        if static and self.static_sent and not (self.reader and self.reader.pressed):
+            # With no writes, a disconnect no longer raises an I/O error.
+            if not os.path.exists(self.panel.path):
+                self.panel.close()
+                self.panel = None
+            return False
         try:
             colors = self.effect.frame(now - self.t0, dt)
             if self.reader is not None:
@@ -214,6 +285,8 @@ class Engine:
                     colors, self.reader, rgb=krgb, boost=kboost,
                     fade=max(0.05, float(self.cfg.get("key_fade", 450)) / 1000.0))
             self.panel.show(colors)
+            # Send the clean base once more after the last key fade.
+            self.static_sent = static and not (self.reader and self.reader.pressed)
         except OSError as e:
             log(f"写入失败：{e}")
             try:
@@ -230,6 +303,7 @@ class Engine:
         return cls.label if cls else self.effect_name
 
     def close(self):
+        self.policy.close()
         if self.panel:
             try:
                 self.panel.close()
@@ -298,10 +372,14 @@ def run_tray(engine):
 
     tray.setContextMenu(menu)
 
+    last_icon = None
     def sync_menu():
+        nonlocal last_icon
         info.setText(f"{engine.label()} · {'播放中' if engine.cfg.get('running', True) else '已停止'}")
         act_run.setText("停止" if engine.cfg.get("running", True) else "开始")
-        tray.setIcon(make_icon(core.hex2rgb(engine.cfg["color"])))
+        if last_icon != engine.cfg["color"]:
+            last_icon = engine.cfg["color"]
+            tray.setIcon(make_icon(core.hex2rgb(last_icon)))
         tray.setToolTip(f"T87 灯效 · {engine.label()} · {engine.fps_seen} 帧/秒")
 
     def toggle_run():
@@ -323,9 +401,15 @@ def run_tray(engine):
     act_quit.triggered.connect(do_quit)
 
     def tick():
-        engine.reload_if_changed()
+        engine.policy.update(time.monotonic())
+        changed = engine.reload_if_changed()
+        if changed:
+            sync_menu()
         engine.rotate_if_needed(time.time())
         engine.push()
+        interval = engine.interval_ms()
+        if ft.interval() != interval:
+            ft.setInterval(interval)
 
     def slow():
         engine.fps_seen = engine.frames
@@ -334,7 +418,7 @@ def run_tray(engine):
 
     ft = QTimer()
     ft.timeout.connect(tick)
-    ft.start(max(16, int(1000 / max(1, int(engine.cfg.get("fps", 30))))))
+    ft.start(engine.interval_ms())
     st = QTimer()
     st.timeout.connect(slow)
     st.start(1000)
@@ -351,6 +435,7 @@ def run_tray(engine):
 
 
 def set_brightness(engine, pct):
+    engine.static_sent = False
     engine.cfg["brightness"] = pct
     engine.effect.brightness = float(pct)
     save_cfg(engine.cfg)
@@ -370,7 +455,8 @@ def run_headless(engine):
         engine.reload_if_changed()
         engine.rotate_if_needed(time.time())
         engine.push()
-        time.sleep(engine.panel.delay if engine.panel else 0.4)
+        engine.policy.update(time.monotonic())
+        time.sleep(engine.interval_ms() / 1000)
     engine.close()
     log("已退出")
 
