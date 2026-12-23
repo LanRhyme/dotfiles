@@ -2,6 +2,9 @@
 import ctypes as ct
 from difflib import SequenceMatcher
 import io
+import time
+import struct
+import mmap
 import re
 from functools import lru_cache
 import json
@@ -33,26 +36,69 @@ def frame(region, scale):
     return Image.open(io.BytesIO(raw)).convert('RGB')
 
 
-def respond(region, folder, provider, model, token, session, history, question):
-    # A separate process owns this request and player, so cancellation also
-    # discards late replies, without stopping microphone capture.
+# One anonymous, bounded latest-frame slot shared by the sampler and readers.
+# Only the sampler writes pixels. No screenshot history survives a session.
+CAPACITY = 1280*960*3 + 128
+HEADER = struct.Struct('<QdIIQ')
+ACTIVE = 64
+REFRESH = 72
+
+
+def stream(fd, region):
+    slot = mmap.mmap(fd, CAPACITY)
+    sequence = changes = 0
+    previous = None
+    while True:
+        request = slot[REFRESH:REFRESH+8]
+        started = monotonic()
+        active = bool(slot[ACTIVE])
+        image = frame(region,'1' if active else '0.16')
+        image.thumbnail((1280,960))
+        thumb = image.resize((32,20)).convert('L').tobytes()
+        if previous and sum(abs(a-b) for a,b in zip(thumb,previous))>640:
+            changes += 1
+        previous = thumb
+        sequence += 2
+        slot[:8] = struct.pack('<Q',sequence-1)
+        raw = image.tobytes()
+        slot[128:128+len(raw)] = raw
+        # A zero timestamp marks an idle thumbnail, never send one.
+        slot[:HEADER.size] = HEADER.pack(sequence,started if active else 0,*image.size,changes)
+        until = started + (.65 if active else 2)
+        while monotonic()<until and slot[REFRESH:REFRESH+8]==request and bool(slot[ACTIVE])==active:
+            time.sleep(.04)
+
+
+def latest(slot):
+    after = monotonic()
+    slot[REFRESH:REFRESH+8] = struct.pack('<d',after)
+    while monotonic()-after < 4:
+        seq,stamp,w,h,_ = HEADER.unpack_from(slot)
+        if seq and not seq%2 and stamp>=after and 0<w<=1280 and 0<h<=960:
+            raw = slot[128:128+w*h*3]
+            if HEADER.unpack_from(slot)[0]==seq:
+                return Image.frombytes('RGB',(w,h),raw)
+        time.sleep(.02)
+    raise b.Problem('共享画面停滞，已停止')
+
+
+def respond(fd, folder, provider, model, token, session, history, question, budget):
+    from pilot import turn
     path = Path(folder) / 'turn.png'
-    image = frame(region, '1')
-    image.thumbnail((1280, 960))
-    image.save(path)
-    prompt = json.dumps(dict(history=history, question=question,
-                             style='请用适合朗读的一两句话回答，尽量在八十字以内'), ensure_ascii=False)
+    slot = mmap.mmap(fd,CAPACITY)
+    def sample(save):
+        image = latest(slot)
+        thumb = image.resize((64,40)).convert('L').tobytes()
+        if save:
+            image.thumbnail((1280,960))
+            image.save(path)
+        return thumb
     try:
-        if provider == 'go':
-            raw, usage = b.ask_go(token or b.key(), session, prompt, path, model)
-        elif provider == 'codex':
-            raw, usage = b.ask_codex(prompt, path, folder)
-        else:
-            raise b.Problem('未知服务')
+        reply = turn(b,folder,provider,model,token,session,history,question,path,sample,budget)
     finally:
         path.unlink(missing_ok=True)
-    answer, _ = b.parse(raw, True)
-    b.emit(answer=answer, question=question, usage=usage)
+    answer = reply['answer']
+    b.emit(**reply)
     wav = b.run(['espeak-ng', '-v', 'cmn', '-s', '185', '--stdout', '--stdin'],
                 answer[:300].encode())
     b.run(['paplay', '--raw', '--format=s16le', '--rate=22050', '--channels=1',
@@ -104,21 +150,51 @@ def live(folder, provider, model, token):
     reset = api('recognizer_reset', None, ct.c_void_p)
     session = uuid.uuid4().hex
     history = []
-    worker = mic = previous = None
+    worker = mic = watcher = None
+    fd = os.memfd_create('meowdive-frame')
+    os.ftruncate(fd,CAPACITY)
+    slot = mmap.mmap(fd,CAPACITY)
     spoken = last_partial = ''
-    tail = sample = turns = changes = 0
+    tail = turns = changes = 0
     idle = monotonic()
 
+    current = ''
+    pending = ''
     def interrupt():
-        nonlocal worker, tail
+        nonlocal worker, tail, pending
+        pending = ""
+        slot[ACTIVE]=0
+        if worker and worker.stdin:
+            worker.stdin.close()
         halt(worker)
         worker = None
         (Path(folder) / "turn.png").unlink(missing_ok=True)
         if spoken:
             tail = monotonic() + 3
-        b.emit(status='正在听')
+        b.emit(status='正在听', clear=True)
 
+    def start(question):
+        nonlocal current, worker, idle, spoken, last_partial
+        if worker:
+            interrupt()
+        if not question or len(question)>512 or turns>=MAX_TURNS:
+            return
+        idle = monotonic()
+        spoken = last_partial = ''
+        current = question
+        b.emit(status='正在理解', clear=True)
+        slot[ACTIVE]=1
+        worker = sp.Popen([sys.executable, '-B', __file__, 'respond'],
+                          stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0, pass_fds=(fd,))
+        worker.stdin.write(json.dumps([fd,folder,provider,model,token,
+                                       session,history[-3:],question,MAX_TURNS-turns]).encode()+b'\n')
+
+    commands = b''
     try:
+        watcher = sp.Popen([sys.executable,'-B',__file__,'stream'],pass_fds=(fd,),
+                           stdin=sp.PIPE,stdout=sp.PIPE)
+        watcher.stdin.write(json.dumps([fd,region]).encode())
+        watcher.stdin.close()
         mic = sp.Popen(['parec', '--raw', '--format=s16le', '--rate=16000',
                         '--channels=1', '--latency-msec=60'], stdout=sp.PIPE, stdin=sp.DEVNULL)
         b.emit(status='正在听')
@@ -128,23 +204,38 @@ def live(folder, provider, model, token):
                 raise b.Problem('已达本次会话上限' if turns >= MAX_TURNS else '空闲已结束')
             if not worker and now > tail:
                 spoken = ''
-            if now >= sample:
-                thumb = frame(region, '0.16').resize((32, 20)).convert('L').tobytes()
-                if previous is not None and sum(abs(a-c) for a,c in zip(thumb, previous)) > 640:
-                    changes += 1
-                    b.emit(changes=changes)
-                previous = thumb
-                sample = now + 2
+            if watcher.poll() is not None:
+                raise b.Problem('选区采样停止，请检查屏幕布局')
+            count = HEADER.unpack_from(slot)[4]
+            if count>changes:
+                changes=count
+                b.emit(changes=changes)
             inputs = [sys.stdin, mic.stdout]
             if worker:
                 inputs.append(worker.stdout)
             ready = select.select(inputs, [], [], .2)[0]
             if sys.stdin in ready:
-                if os.read(0, 1024).strip() != b'interrupt':
+                chunk = os.read(0, 8192)
+                if not chunk:
                     return
-                interrupt()
-                reset(rec)
-                last_partial = ''
+                commands += chunk
+                while b'\n' in commands:
+                    line,commands = commands.split(b'\n',1)
+                    if line==b'interrupt':
+                        interrupt()
+                        reset(rec)
+                        last_partial = ''
+                        continue
+                    cmd=json.loads(line)
+                    if cmd.get('text'):
+                        reset(rec)
+                        start(cmd['text'].strip())
+                    elif pending and worker and cmd.get('nonce')==pending:
+                        pending=''
+                        try:
+                            worker.stdin.write(line+b'\n')
+                        except BrokenPipeError:
+                            interrupt()
                 continue
             if worker and worker.stdout in ready:
                 line = worker.stdout.readline()
@@ -157,8 +248,20 @@ def live(folder, provider, model, token):
                     reply = json.loads(line)
                     if 'error' in reply:
                         raise b.Problem(reply['error'])
+                    if 'review' in reply:
+                        pending=reply['nonce']
+                        b.emit(**reply)
+                        continue
+                    if 'progress' in reply:
+                        if 'step' in reply:
+                            turns+=1
+                        if 'completed' in reply:
+                            history.append([current,reply['completed']+' · '+reply['progress']])
+                            history=history[-3:]
+                        b.emit(**reply,turns=turns)
+                        continue
                     spoken = reply['answer'][:300]
-                    history = (history + [[reply['question'], spoken]])[-2:]
+                    history = (history + [[reply['question'], spoken]])[-3:]
                     b.emit(**reply, status='朗读中')
             if mic.stdout not in ready:
                 continue
@@ -171,9 +274,10 @@ def live(folder, provider, model, token):
             if not end:
                 if worker:
                     part = json.loads(partial(rec))['partial'].replace(' ', '')
-                    if len(part) >= 3 and part != last_partial:
+                    if len(part) >= 2 and part != last_partial:
                         last_partial = part
                         if not echo(part, spoken):
+                            history=(history+[[current,'用户中途改口，取消剩余动作']])[-3:]
                             interrupt()
                 continue
             last_partial = ''
@@ -187,25 +291,13 @@ def live(folder, provider, model, token):
                 interrupt()
             if len(question) > 512:
                 raise b.Problem('单次语音过长，未发送')
-            from desktop import route
-            local = route(question, live=True)
-            if local:
-                b.emit(question=question, local=True, **local)
-                return
-            if turns >= MAX_TURNS:
-                break
-            turns += 1
-            idle = monotonic()
-            spoken = ''
-            b.emit(status='思考中', turns=turns)
-            worker = sp.Popen([sys.executable, '-B', __file__, 'respond'],
-                              stdin=sp.PIPE, stdout=sp.PIPE)
-            worker.stdin.write(json.dumps([region, folder, provider, model, token,
-                                           session, history, question]).encode())
-            worker.stdin.close()
+            start(question)
     finally:
         halt(mic)
         halt(worker)
+        halt(watcher)
+        slot.close()
+        os.close(fd)
 
 
 if __name__ == '__main__':
@@ -219,8 +311,10 @@ if __name__ == '__main__':
     signal.signal(signal.SIGHUP, stop_once)
     ct.CDLL(None).prctl(1, signal.SIGTERM, 0, 0, 0)
     try:
-        if len(sys.argv) > 1:
-            respond(*json.load(sys.stdin))
+        if sys.argv[1:]==['stream']:
+            stream(*json.load(sys.stdin))
+        elif len(sys.argv) > 1:
+            respond(*json.loads(sys.stdin.readline()))
         else:
             settings = json.loads(sys.stdin.readline())
             with tempfile.TemporaryDirectory(dir=os.environ['XDG_RUNTIME_DIR'],

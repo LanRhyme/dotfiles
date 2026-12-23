@@ -1,4 +1,4 @@
-"""Closed set of actions parsed only from the user's current utterance."""
+"""Allowlisted tools and an offline parser for explicit fallback only."""
 import json
 import re
 import subprocess
@@ -208,32 +208,3 @@ def execute(op, value, target):
         call('pactl','set-default-source',choices[0])
         return '默认麦克风已切换到 '+value
     raise Refuse('不支持此操作')
-
-
-def route(text, approval=None, live=False):
-    try:
-        parsed = parse(text)
-        if not parsed:
-            if approval is None:
-                return None
-            raise Refuse('无效操作')
-        op, value = parsed
-        if any(not c.isprintable() for c in text) or len(text)>200:
-            raise Refuse('本地操作只接受 200 字以内的单行指令')
-        target = focused() if op in ('type','click','close') else None
-        if approval is not None:
-            age = time.monotonic()-approval['created']
-            if not 0<=age<30 or target!=approval['target'] or text!=approval['text']:
-                raise Refuse('确认已超时或目标窗口已变化，未执行')
-        elif (live and op!='help') or op in ('type','click','close','search','source') or (op=='mic' and not value):
-            scope = ' · '+str(target[2])+' #'+str(target[0]) if target else ''
-            if op=='search':
-                scope = ' · Zen 将向 Google 提交搜索词'
-            return dict(answer='请确认「'+text+'」'+scope,box=[],usage='本地操作 · 待确认',
-                        proposal=dict(text=text,target=target,created=time.monotonic()))
-        result = execute(op,value,target)
-    except Refuse as exc:
-        result = str(exc)
-    except Exception:
-        result = '操作未完成，请检查桌面服务及权限'
-    return dict(answer=result,box=[],usage='本地操作 · 未调用模型')
