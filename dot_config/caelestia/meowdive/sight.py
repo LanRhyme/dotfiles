@@ -1,0 +1,149 @@
+"""Bounded, refreshable niri captures and verified visual targets."""
+import io
+import time
+
+from PIL import Image, ImageChops, ImageStat
+
+import desktop as desk
+
+
+def region_for(b, request):
+    mode = request.get('view', 'off')
+    if mode == 'off':
+        return None
+    if mode == 'region':
+        region = request.get('region')
+        if not region or len(region) != 6:
+            raise b.Problem('请重新框选区域')
+        name, logical, x, y, w, h = region
+    elif mode == 'screen':
+        output = desk.niri('focused-output')
+        if not output or not output.get('logical'):
+            raise b.Problem('无法确定当前屏幕，未发送')
+        name, logical = output['name'], output['logical']
+        x, y, w, h = (logical[k] for k in ('x','y','width','height'))
+    else:
+        raise b.Problem('未知的画面模式')
+    if not (all(type(v) is int for v in (x,y,w,h)) and 12<=w and 12<=h and w*h<=32000000
+            and 0<=x-logical['x']<=logical['width']-w and 0<=y-logical['y']<=logical['height']-h):
+        raise b.Problem('选区不在当前输出范围内')
+    return name,logical,x,y,w,h
+
+
+def image_at(b, x, y, w, h, cursor=False):
+    cmd = ['grim','-s','1','-g',f'{x},{y} {w}x{h}']
+    if cursor:
+        cmd.append('-c')
+    return Image.open(io.BytesIO(b.run(cmd+['-'], timeout=4))).convert('RGB')
+
+
+def differs(a,b):
+    if a.size!=b.size:
+        return True
+    small = ImageChops.difference(a,b)
+    strongest = ImageChops.lighter
+    r,g,blue = small.split()
+    diff = strongest(strongest(r,g),blue)
+    hist = diff.histogram()
+    return (sum(hist[44:]) > .075*a.width*a.height or ImageStat.Stat(diff).mean[0]>12)
+
+
+class View:
+    def __init__(self,b,region,path,stream=None):
+        self.b, self.region, self.path, self.stream = b,region,path,stream
+        name,p,x,y,w,h = region
+        self.rect = dict(screen=name,x=x-p['x'],y=y-p['y'],w=w,h=h)
+        self.reference = None
+        self.hidden=False
+
+    def check(self):
+        name,p,*_ = self.region
+        if desk.niri('outputs').get(name,{}).get('logical')!=p:
+            raise self.b.Problem('屏幕布局已改变，任务已停止')
+        if not self.stream and self.bounded_screen and (desk.niri('focused-output') or {}).get('name')!=name:
+            raise self.b.Problem('当前屏幕已切换，未发送新画面')
+
+    @property
+    def bounded_screen(self):
+        return self.rect['w']==self.region[1]['width'] and self.rect['h']==self.region[1]['height']
+
+    def hide(self,first=False):
+        if not self.hidden:
+            self.b.emit(progress='刷新画面',shutter=True,point=[])
+            self.hidden=True
+            time.sleep(.46 if first and not self.stream else .11)
+
+    def reveal(self, progress, point=None):
+        self.hidden=False
+        self.b.emit(progress=progress,shutter=False,viewRect=self.rect,point=point or [])
+
+    def grab(self):
+        self.check()
+        im = self.stream() if self.stream else image_at(self.b,*self.region[2:])
+        self.check()
+        im.thumbnail((1600,1200))
+        return im
+
+    def refresh(self, first):
+        self.hide(first)
+        self.reference = self.grab()
+        self.reference.save(self.path,format='PNG',compress_level=2)
+        self.reveal('正在看当前屏' if self.bounded_screen else '正在看选区')
+
+    def verify(self, target, box):
+        self.check()
+        if desk.focused()!=target or desk.niri('overview-state')['is_open']:
+            raise desk.Refuse('焦点已变化，操作已取消')
+        current = self.grab()
+        if box:
+            x,y,r,b=box
+            w,h=self.reference.size
+            bounds=(max(0,x*w//1000-4),max(0,y*h//1000-4),
+                    min(w,r*w//1000+5),min(h,b*h//1000+5))
+            if differs(self.reference.crop(bounds),current.crop(bounds)):
+                raise desk.Refuse('目标位置已变化，旧操作已取消')
+        if differs(self.reference.resize((100,64)),current.resize((100,64))):
+            raise desk.Refuse('画面已变化，旧操作已取消')
+        if desk.focused()!=target:
+            raise desk.Refuse('目标窗口已切换')
+
+    def visual_click(self,target,box):
+        from pointer import click
+        name,p,x,y,w,h=self.region
+        l,t,r,b=box
+        if (r-l)>450 or (b-t)>320 or (r-l)*(b-t)>45000:
+            raise desk.Refuse('落点范围过大，请缩小到单个控件')
+        px=(l+r)*w//2000
+        py=(t+b)*h//2000
+        ox,oy=x+px-p['x'],y+py-p['y']
+        W,H=p['width'],p['height']
+        if min(ox,oy,W-1-ox,H-1-oy)<4:
+            raise desk.Refuse('落点靠近屏幕热区，已停止')
+        if p['transform'] not in ('Normal','Flipped180'):
+            raise desk.Refuse('当前屏幕旋转方向尚未验证，已停止')
+        def guard(moved):
+            if not moved:
+                self.verify(target,box)
+                return
+            time.sleep(.065)
+            self.check()
+            if desk.focused()!=target:
+                raise desk.Refuse('移动后焦点改变，未单击')
+            # Check the compositor-reported cursor against a cursor-free
+            # capture of the very same crop. Never guess relative motion.
+            x0,y0=max(0,px-30),max(0,py-30)
+            x1,y1=min(w,px+31),min(h,py+31)
+            area=(x+x0,y+y0,x1-x0,y1-y0)
+            clean=image_at(self.b,*area)
+            cursor=image_at(self.b,*area,True)
+            again=image_at(self.b,*area)
+            if differs(clean,again):
+                raise desk.Refuse('指针下方画面不稳定，未单击')
+            diff=ImageChops.difference(cursor,clean).convert('L')
+            u,v=px-x0,py-y0
+            if sum(diff.crop((u-7,v-7,u+8,v+8)).histogram()[25:])<4:
+                raise desk.Refuse('无法确认指针位置，未单击')
+            if desk.niri('overview-state')['is_open'] or desk.focused()!=target:
+                raise desk.Refuse('前台窗口已变化，未单击')
+        click(name,ox,H-1-oy if p['transform']=='Flipped180' else oy,W,H,guard)
+        return '已在核实的落点单击一次，请从新画面判断是否生效'

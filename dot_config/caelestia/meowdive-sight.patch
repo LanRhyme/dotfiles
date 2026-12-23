@@ -1,0 +1,361 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -24,6 +24,23 @@
+         interval:30000
+         onTriggered:root.discardAction("确认已超时，未执行")
+     }
++    property string visionMode: "off"
++    property var selectedArea: null
++    property var viewRect: null
++    property bool shutter: false
++    readonly property bool executing: action==="ask"
++    readonly property bool previewing: !shutter && !!viewRect && point.length===4 && (executing || working)
++    readonly property bool readyView: loaded && (visionMode!=="region" || !!selectedArea)
++    readonly property string scopeName: visionMode==="screen" ? "当前屏" : visionMode==="region" ? "选区" : "仅文字"
++    function chooseView(mode) {
++        if (busy || working || !loaded) return
++        visionMode=mode
++        selectedArea=null
++        hint=""
++        save()
++        if (mode==="region") send("capture")
++        else if (shot) send("drop")
++    }
+     property bool composing: false
+     property var point: []
+     property string trail: ""
+@@ -45,25 +62,30 @@
+         composing=false
+     }
+     function updateTurn(data) {
+-        if (data.clear) {proposal=null;point=[]}
+-        if (data.point?.length===4) point=data.point
++        if (data.clear) {proposal=null;point=[];shutter=false}
++        if (data.shutter !== undefined) shutter=data.shutter
++        if (data.viewRect) viewRect=data.viewRect
++        if (data.point) point=data.point
++        if (data.error || data.answer) shutter=false
+         if (data.completed) trail=data.completed+" · "+data.progress
+         if (data.review) {
+             composing=false
+             proposal={nonce:data.nonce,text:data.review}
+-            if (working) note="等待确认"
++            if (working || executing) note="模型不可用 · 本地备用"
+             else hint="检查目标和内容后确认"
+             return true
+         }
+         if (data.progress) {
+             const line=(data.step ? "第 "+data.step+" 步 · " : "")+data.progress
+-            if (working) note=line
++            if (working || executing) note=line
+             else hint=line
+             return true
+         }
+         return false
+     }
+     function resetTurn() {
++        shutter=false
++        viewRect=null
+         proposal=null
+         composing=false
+         trail=""
+@@ -109,7 +131,7 @@
+     }
+     function save() {
+         if (!loaded) return
+-        writer.pending = JSON.stringify({go,model:modelId,favorites})+"\n"
++        writer.pending = JSON.stringify({go,model:modelId,favorites,view:visionMode})+"\n"
+         writer.launch()
+     }
+     readonly property string catalogPath: Quickshell.env("HOME")+"/.config/caelestia/meowdive/catalog.py"
+@@ -145,6 +167,7 @@
+                         root.favorites = data.favorites
+                         root.go = data.go
+                         root.modelId = data.model
++                        root.visionMode=["region","screen","off"].includes(data.view) ? data.view : "off"
+                         root.loaded = true
+                     }
+                 } catch (_) { root.hint="模型目录读取失败" }
+@@ -185,7 +208,7 @@
+     readonly property bool busy: !!action || stopping
+     readonly property bool listening: hearing
+     readonly property bool canMark: !!shot && box.length === 4
+-    readonly property bool panelVisible: opened && !locked && action !== "capture" && !marking
++    readonly property bool panelVisible: opened && !locked && !executing && action !== "capture" && !marking
+
+     function reveal(screenName) {
+         if (opened || locked || working) return
+@@ -204,6 +227,7 @@
+         marking = false
+     }
+     function stop() {
++        shutter=false;point=[];viewRect=null
+         proposal=null
+         queue = ""
+         if (job.running) { stopping = true; job.signal(15) }
+@@ -251,9 +275,12 @@
+     }
+     function submit() {
+         if (!draft.trim() || busy || (needKey && !secret.trim())) return
++        if (!readyView) {hint="请先选择画面范围或重新框选";return}
++        resetTurn()
++        note=scopeName+" · 准备中"
+         box = []
+         trail=""
+-        send("ask",{model:modelId,provider:go ? "go":"codex", text:draft.trim(),token:go ? secret:""})
++        send("ask",{model:modelId,provider:go ? "go":"codex", text:draft.trim(),view:visionMode,region:selectedArea,token:go ? secret:""})
+         secret = ""
+     }
+     function receive(data) {
+@@ -267,8 +294,13 @@
+             hint=customKey ? "使用独立密钥 · 恢复原凭据将删除独立密钥" : "当前使用 OpenCode 凭据 · 保存后仅 MeowDive 使用新密钥"
+         }
+         if (data.keyMessage) {hint=data.keyMessage;needKey=false;secret=""}
+-        if (data.image) { shot = data; hint = "预览已就绪 · 发送时附带此图" }
++        if (data.region) {
++            shot=data
++            selectedArea=data.region
++            hint="选区已就绪 · 每步自动刷新"
++        }
+         if (data.answer) {
++            point=[]
+             proposal=data.proposal ?? null
+             question=data.question ?? draft
+             if (draft.trim()===question) draft=""
+@@ -280,7 +312,7 @@
+             if (canMark) { marking = true; expire.restart() }
+         }
+     }
+-    onLockedChanged: if (locked) { dismissVoice(); close() }
++    onLockedChanged: if (locked) { selectedArea=null; dismissVoice(); close() }
+     Connections {
+         target: Audio
+         function onSourceMutedChanged() {
+@@ -385,6 +417,7 @@
+     }
+     function beginVoice(wake) {
+         if (needKey || locked || working || busy || marking || voiceJob.running) return
++        if (loaded && !readyView) {voiceNotice("请先重新框选，或切换画面范围");return}
+         const screen = Quickshell.screens.find(s=>s.name===(opened ? monitor : Hypr.focusedMonitor?.name)) ?? Quickshell.screens[0]
+         if (!screen || ShellState.componentsFor(screen)?.rootWindow?.hasFullscreen) return
+         const state=ShellState.forScreen(screen)
+@@ -447,10 +480,10 @@
+             speech=data.transcript.trim()
+             if (!speech) {voiceNotice("没有听清 · 未发送");return}
+             if (speech.length>512) {voiceNotice("转写超过 512 字 · 未发送");return}
+-            if (!loaded) {voiceNotice("正在加载配置，请稍后重试");return}
++            if (!readyView) {voiceNotice("请先在面板选择画面范围");return}
+             phase="sending"
+             note="等待 "+(go ? models[modelId] : "Codex")+" 回答"
+-            voiceJob.write(JSON.stringify({op:"ask",provider:go?"go":"codex",model:modelId,text:speech})+"\n")
++            voiceJob.write(JSON.stringify({op:"ask",provider:go?"go":"codex",model:modelId,text:speech,view:visionMode,region:selectedArea})+"\n")
+             return
+         }
+         if (data.answer && phase==="sending") {
+@@ -460,7 +493,7 @@
+             box=[]
+             proposal=data.proposal ?? null
+             const local=data.usage==="本地备用"
+-            hint=local ? "已使用本地备用" : trail || "本次语音 · 未附带截图"
++            hint=local ? "已使用本地备用" : trail || "本次语音 · "+scopeName
+             phase="done"
+             note=proposal ? "桌面指令 · 点查看确认" : local ? data.answer : "回答已就绪"
+             speech=""
+@@ -490,12 +523,15 @@
+         id: voicePill
+         name:"meowdive-voice"
+         screen:Quickshell.screens.find(s=>s.name===root.monitor) ?? Quickshell.screens[0]
+-        visible:!!root.phase && !root.locked
++        visible:(!!root.phase || root.executing) && !root.locked && !root.shutter
+         WlrLayershell.layer:WlrLayer.Overlay
+         WlrLayershell.exclusionMode:ExclusionMode.Ignore
+         WlrLayershell.keyboardFocus:root.composing ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+-        anchors.bottom:true
+-        margins.bottom:32
++        readonly property bool above: root.previewing && root.viewRect.y+root.viewRect.h*root.point[3]/1000 > screen.height-132
++        anchors.bottom:!above
++        anchors.top:above
++        margins.bottom:above ? 0 : 32
++        margins.top:above ? 32 : 0
+         implicitWidth:Math.min(root.live || root.proposal ? 580 : 382,screen.width-32)
+         implicitHeight:64+(review.visible ? review.implicitHeight+16 : root.composing ? 52 : 0)
+         StyledRect {
+@@ -512,7 +548,7 @@
+                 anchors.rightMargin:10
+                 spacing:8
+                 MaterialIcon {
+-                    text:root.live ? "screen_share" : root.hearing ? "mic" : root.phase==="done" ? "check_circle" : root.phase==="notice" ? "info" : "auto_awesome"
++                    text:root.live || root.executing ? "screen_share" : root.hearing ? "mic" : root.phase==="done" ? "check_circle" : root.phase==="notice" ? "info" : "auto_awesome"
+                     color:Colours.palette.m3primary
+                 }
+                 ColumnLayout {
+@@ -525,11 +561,11 @@
+                         text:root.note
+                     }
+                     StyledText {
+-                        visible:root.live
++                        visible:root.live || root.executing || root.phase==="sending" || root.hearing
+                         Layout.fillWidth:true
+                         elide:Text.ElideRight
+                         textFormat:Text.PlainText
+-                        text:(root.go ? "Go" : "Codex")+" · "+root.liveTurns+"/12 · "+(root.trail || (root.selected ? "选区共享中 · 变化 "+root.changes : "任务期间发送选区"))
++                        text:(root.go ? "Go" : "Codex")+" · "+(!root.live ? root.scopeName+(root.trail ? " · "+root.trail : "") : root.liveTurns+"/12 · "+(root.trail || (root.selected ? "选区共享中 · 变化 "+root.changes : "任务期间发送选区")))
+                         color:Colours.palette.m3onSurfaceVariant
+                         font:Tokens.font.label.large
+                     }
+@@ -577,6 +613,7 @@
+                     subtle:!root.live
+                     Accessible.name:root.live ? "结束共享和收音" : root.hearing ? "取消录音，不发送" : "关闭"
+                     onClicked: {
++                        if (root.executing) {root.stop();return}
+                         root.discardAction("已取消，未执行")
+                         if (root.live) root.endLive("会话已结束")
+                         else root.dismissVoice()
+@@ -598,7 +635,7 @@
+             }
+             RowLayout {
+                 id:review
+-                visible:!!root.proposal && root.working
++                visible:!!root.proposal && (root.working || root.executing)
+                 anchors.left:parent.left;anchors.right:parent.right;anchors.margins:16
+                 y:64
+                 StyledText {Layout.fillWidth:true;wrapMode:Text.Wrap;textFormat:Text.PlainText;text:root.proposal?.text ?? ""}
+@@ -636,7 +673,7 @@
+         }
+         onExited: {
+             if (!root.stopping && root.opened) root.hint = "本地会话已退出，请重试"
+-            if (!root.working) root.proposal=null
++            if (!root.working) {root.proposal=null;root.shutter=false;root.point=[]}
+             root.stopping = false
+             root.queue = root.action = ""
+             root.shot = null
+@@ -696,7 +733,11 @@
+                         }
+                     }
+                     Item { Layout.fillWidth:true }
+-                    UI.Action { glyph:"screenshot_region"; text:"框选"; enabled:!root.busy; onClicked:root.send("capture") }
++                    StyledText {
++                        text:root.scopeName
++                        color:Colours.palette.m3primary
++                        font:Tokens.font.label.medium
++                    }
+                 }
+                 RowLayout {
+                     visible: root.go
+@@ -786,27 +827,33 @@
+                 StyledRect {
+                     visible: !root.picking
+                     Layout.fillWidth:true
+-                    implicitHeight: root.shot ? 134 : 84
+-                    color:Colours.palette.m3surfaceContainerHigh
++                    implicitHeight:86
++                    color:Colours.tPalette.m3surfaceContainerHigh
+                     radius:Tokens.rounding.medium
+-                    Image {
+-                        anchors.fill:parent; anchors.margins:6
+-                        fillMode:Image.PreserveAspectFit
+-                        cache:false
+-                        source:root.shot?.image ?? ""
+-                        sourceSize.width:800
+-                    }
+                     ColumnLayout {
+-                        visible:!root.shot
+                         anchors.centerIn:parent
+-                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"模型协作  ·  "+(root.go ? "Go 编程排错" : "Codex 看屏问答"); font:Tokens.font.body.medium }
+-                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"实时会话中可随时插话，或用键盘接着说"; color:Colours.palette.m3onSurfaceVariant }
+-                    }
+-                    UI.Action {
+-                        visible:!!root.shot
+-                        enabled:!root.busy
+-                        anchors.right:parent.right; anchors.top:parent.top; anchors.margins:6
+-                        glyph:"close"; onClicked:root.send("drop")
++                        spacing:7
++                        RowLayout {
++                            Layout.alignment:Qt.AlignHCenter
++                            Repeater {
++                                model:[["screen","desktop_windows","当前屏"],["region","screenshot_region","框选"],["off","chat_bubble_outline","仅文字"]]
++                                UI.Action {
++                                    required property var modelData
++                                    active:root.visionMode===modelData[0]
++                                    text:active && modelData[0]==="region" && root.selectedArea ? "重新框选" : modelData[2]
++                                    glyph:modelData[1]
++                                    enabled:root.loaded && !root.busy
++                                    onClicked:root.chooseView(modelData[0])
++                                }
++                            }
++                        }
++                        StyledText {
++                            Layout.alignment:Qt.AlignHCenter
++                            font:Tokens.font.label.medium
++                            color:Colours.palette.m3onSurfaceVariant
++                            text:root.visionMode==="off" ? "文字与单次听写均不附图" : root.visionMode==="screen" ? "文字和听写每步附当前屏 · 请留意隐私内容"
++                                : root.selectedArea ? "仅发送选区 · "+root.selectedArea[4]+" × "+root.selectedArea[5]+" · 每步刷新" : "请重新框选，未选定前不会发送"
++                        }
+                     }
+                 }
+                 Flickable {
+@@ -890,15 +937,15 @@
+                     Keys.onEscapePressed:root.close()
+                 }
+                 RowLayout {
+-                    UI.Action { text:"说话"; glyph:"mic"; enabled:!root.needKey && !root.busy; onClicked:root.beginVoice(false) }
++                    UI.Action { text:"说话"; glyph:"mic"; enabled:root.readyView && !root.needKey && !root.busy; onClicked:root.beginVoice(false) }
+                     UI.Action { text:"实时会话"; glyph:"screen_share"; enabled:!root.needKey && root.loaded && !root.busy; onClicked:root.startLive() }
+-                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:!root.needKey && !root.busy; onClicked:root.beginVoice(true) }
++                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:root.readyView && !root.needKey && !root.busy; onClicked:root.beginVoice(true) }
+                     Item { Layout.fillWidth:true }
+                     UI.Action {
+                         text:root.busy ? "停止" : root.needKey ? "仅本次发送" : "发送"
+                         glyph:root.busy ? "stop" : "arrow_upward"
+                         active:true
+-                        enabled:!root.stopping && (root.busy || (!!ask.text.trim() && (!root.needKey || !!token.text.trim())))
++                        enabled:!root.stopping && (root.busy || (root.readyView && !!ask.text.trim() && (!root.needKey || !!token.text.trim())))
+                         onClicked: { if (root.busy) root.stop(); else root.submit() }
+                     }
+                 }
+@@ -906,13 +953,15 @@
+                     Layout.fillWidth:true
+                     wrapMode:Text.Wrap
+                     color:root.listening ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+-                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : (root.shortcutReady ? "实时会话发送选区与文字 · 键盘补充 · 双击右 Ctrl 打断" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
++                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : (root.shortcutReady ? "实时会话单独框选 · 双击右 Ctrl 可打断操作" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
+                 }
+             }
+         }
+     }
+     Variants {
+-        model: root.live && root.selected && !root.locked ? Quickshell.screens.filter(s=>s.name===root.monitor)
++        model: root.locked || root.shutter ? []
++             : root.previewing ? Quickshell.screens.filter(s=>s.name===root.viewRect.screen)
++             : root.live && root.selected && !root.locked ? Quickshell.screens.filter(s=>s.name===root.monitor)
+              : root.marking && root.canMark && !root.locked ? Quickshell.screens.filter(s=>s.name===root.shot.screen) : []
+         StyledWindow {
+             id: overlay
+@@ -924,18 +973,25 @@
+             WlrLayershell.keyboardFocus:WlrKeyboardFocus.None
+             mask:Region {}
+             anchors { left:true; top:true; right:true; bottom:true }
+-            readonly property var rect:(root.live ? root.liveRect : root.shot) ?? ({x:0,y:0,w:0,h:0})
++            readonly property var rect:(root.previewing ? root.viewRect : root.live ? root.liveRect : root.shot) ?? ({x:0,y:0,w:0,h:0})
+             Rectangle {
+-                visible:root.live && root.point.length===4
++                visible:root.previewing
+                 readonly property var pos:visible ? root.point : [0,0,0,0]
+                 x:overlay.rect.x+overlay.rect.w*pos[0]/1000
+                 y:overlay.rect.y+overlay.rect.h*pos[1]/1000
+                 width:overlay.rect.w*(pos[2]-pos[0])/1000
+                 height:overlay.rect.h*(pos[3]-pos[1])/1000
+                 color:"transparent";radius:6;border.width:2;border.color:Colours.palette.m3tertiary
++                Rectangle {
++                    anchors.centerIn:parent
++                    width:12;height:12;radius:6
++                    color:Colours.palette.m3primary
++                    border.width:2;border.color:Colours.palette.m3surface
++                }
+             }
+             readonly property var b:root.live ? [0,0,1000,1000] : root.canMark ? root.box : [0,0,0,0]
+             Rectangle {
++                visible:!root.previewing
+                 x:overlay.rect.x+overlay.rect.w*overlay.b[0]/1000-4
+                 y:overlay.rect.y+overlay.rect.h*overlay.b[1]/1000-4
+                 width:Math.max(12,overlay.rect.w*(overlay.b[2]-overlay.b[0])/1000+8)

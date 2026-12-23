@@ -47,6 +47,7 @@ def main():
         if data.get('model') in models: prefs['model']=data['model']
         prefs['favorites']=[i for i in data['favorites'] if isinstance(i,str) and re.fullmatch('[a-zA-Z0-9_.-]{1,100}',i)]
         prefs['go']=bool(data['go'])
+        if data.get('view') in ('screen','off','region'): prefs['view']=data['view']
         PREFS.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
         with tempfile.NamedTemporaryFile('w',dir=PREFS.parent,delete=False) as f:
             json.dump(prefs,f)
@@ -54,7 +55,7 @@ def main():
         return
     chosen=prefs.get('model',DEFAULT)
     if chosen not in models: chosen=DEFAULT if DEFAULT in models else ''
-    print(json.dumps(dict(models={i:v[0] for i,v in models.items()},fallback=fallback,model=chosen,
+    print(json.dumps(dict(view=prefs.get('view','screen'),models={i:v[0] for i,v in models.items()},fallback=fallback,model=chosen,
                           go=prefs.get('go',True),favorites=prefs.get('favorites',[])),ensure_ascii=False))
 
 if __name__=='__main__': main()

@@ -100,7 +100,16 @@ def focused():
     return [w['id'], w['pid'], w['app_id']]
 
 
-def accessible(op, value, target):
+class NoControl(Refuse):
+    pass
+
+
+def control_name(s):
+    import unicodedata
+    return re.sub(r'(?:\s+|…|\.{3}|[（(]&?[a-z][)）]$)', '', unicodedata.normalize('NFKC',s).casefold())
+
+
+def find_control(op,value,target):
     import gi
     gi.require_version('Atspi','2.0')
     from gi.repository import Atspi as A
@@ -112,13 +121,17 @@ def accessible(op, value, target):
         if app and app.get_process_id() == target[1]:
             stack.append(app)
     found = []
+    roles=(A.Role.PUSH_BUTTON,A.Role.TOGGLE_BUTTON,A.Role.CHECK_BOX,
+           A.Role.LINK,A.Role.MENU_ITEM,A.Role.PAGE_TAB,A.Role.RADIO_BUTTON,
+           A.Role.CHECK_MENU_ITEM,A.Role.RADIO_MENU_ITEM)
+    wanted = control_name(value)
     deadline = time.monotonic()+3
     count = 0
     while stack:
         node = stack.pop()
         count += 1
         if count > 1500 or time.monotonic() > deadline:
-            raise Refuse('控件过多或响应超时，已取消')
+            raise NoControl('控件过多或响应超时，已取消')
         if not node:
             continue
         state = node.get_state_set()
@@ -128,18 +141,32 @@ def accessible(op, value, target):
         if state.contains(A.StateType.SHOWING) and state.contains(A.StateType.ENABLED):
             if op == 'type' and role in (A.Role.ENTRY,A.Role.TEXT) and state.contains(A.StateType.EDITABLE) and state.contains(A.StateType.FOCUSED):
                 found.append((node,None))
-            if op == 'click' and role in (A.Role.PUSH_BUTTON,A.Role.TOGGLE_BUTTON,A.Role.CHECK_BOX) and node.get_name()==value:
+            if op=='click' and role in roles and wanted and control_name(node.get_name() or '')==wanted:
                 for i in range(node.get_n_actions()):
                     if node.get_action_name(i).lower() in ('click','press','activate','toggle'):
                         found.append((node,i))
                         break
         children = node.get_child_count()
         if children+len(stack)+count > 1500:
-            raise Refuse('控件数量超过检查上限')
+            raise NoControl('控件数量超过检查上限')
         stack.extend(node.get_child_at_index(i) for i in range(children))
     if len(found)!=1:
-        raise Refuse('未找到唯一可操作的控件，请检查窗口焦点、按钮名称和应用无障碍支持')
-    node, index = found[0]
+        raise NoControl('未找到唯一可操作的控件，请检查窗口焦点、按钮名称和应用无障碍支持')
+    return found[0]
+
+
+def accessible(op,value,target,verify=None):
+    try:
+        node,index=find_control(op,value,target)
+    except Refuse:
+        raise
+    except Exception as exc:
+        # A failed lookup is safe to retry visually. Never repeat a failed
+        # dispatch, since the application may already have received it.
+        raise NoControl('无法读取应用控件') from exc
+    from gi.repository import Atspi as A
+    wanted=control_name(value)
+    if verify: verify()
     if focused()!=target:
         raise Refuse('窗口已切换，已取消')
     if op=='type':
@@ -147,7 +174,9 @@ def accessible(op, value, target):
             raise Refuse('输入焦点已改变')
         ok = node.insert_text(node.get_caret_offset(),value,len(value.encode()))
     else:
-        ok = node.get_name()==value and node.do_action(index)
+        ok = (control_name(node.get_name() or '')==wanted and
+              node.get_state_set().contains(A.StateType.SHOWING) and
+              node.get_state_set().contains(A.StateType.ENABLED) and node.do_action(index))
     if not ok:
         raise Refuse('应用未接受操作')
     return '已插入文字，未按回车' if op=='type' else '已激活按钮「'+value+'」'

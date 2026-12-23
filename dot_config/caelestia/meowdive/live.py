@@ -82,19 +82,14 @@ def latest(slot):
     raise b.Problem('共享画面停滞，已停止')
 
 
-def respond(fd, folder, provider, model, token, session, history, question, budget):
+def respond(fd, region, folder, provider, model, token, session, history, question, budget):
     from pilot import turn
     path = Path(folder) / 'turn.png'
     slot = mmap.mmap(fd,CAPACITY)
-    def sample(save):
-        image = latest(slot)
-        thumb = image.resize((64,40)).convert('L').tobytes()
-        if save:
-            image.thumbnail((1280,960))
-            image.save(path)
-        return thumb
+    from sight import View
+    view = View(b,region,path,lambda: latest(slot))
     try:
-        reply = turn(b,folder,provider,model,token,session,history,question,path,sample,budget)
+        reply = turn(b,folder,provider,model,token,session,history,question,view=view,budget=budget)
     finally:
         path.unlink(missing_ok=True)
     answer = reply['answer']
@@ -186,7 +181,7 @@ def live(folder, provider, model, token):
         slot[ACTIVE]=1
         worker = sp.Popen([sys.executable, '-B', __file__, 'respond'],
                           stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0, pass_fds=(fd,))
-        worker.stdin.write(json.dumps([fd,folder,provider,model,token,
+        worker.stdin.write(json.dumps([fd,region,folder,provider,model,token,
                                        session,history[-3:],question,MAX_TURNS-turns]).encode()+b'\n')
 
     commands = b''

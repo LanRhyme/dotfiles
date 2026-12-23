@@ -55,16 +55,6 @@ def select_region():
         raise Problem('请在同一块屏幕内框选')
     return name,p,x,y,w,h
 
-def capture(path):
-    import io
-    from PIL import Image
-    name,p,x,y,w,h = select_region()
-    raw = run(['grim','-s','1','-g',f'{x},{y} {w}x{h}','-'])
-    im = Image.open(io.BytesIO(raw)).convert('RGB')
-    im.thumbnail((1600,1200))
-    im.save(path,'PNG')
-    return dict(image=path.as_uri(),screen=name,x=x-p['x'],y=y-p['y'],w=w,h=h)
-
 CUSTOM = HOME/'.local/state/caelestia/meowdive-go-keyring'
 ATTR = ['application','meowdive','provider','opencode-go']
 
@@ -255,7 +245,6 @@ def listen(wake):
         api('model_free',None,ptr)(model)
 
 def serve(folder):
-    path=None
     history=[]
     session=uuid.uuid4().hex
     provider=''
@@ -264,13 +253,9 @@ def serve(folder):
             req=json.loads(line)
             op=req['op']
             if op in ('drop','capture','reset'):
-                if path: path.unlink(missing_ok=True)
-                path=None
                 if op=='capture':
-                    candidate=folder/(uuid.uuid4().hex+'.png')
-                    image=capture(candidate)
-                    path=candidate
-                    emit(**image)
+                    name,p,x,y,w,h=select_region()
+                    emit(region=[name,p,x,y,w,h],screen=name,x=x-p['x'],y=y-p['y'],w=w,h=h)
                 elif op=='reset':
                     history.clear()
                     session=uuid.uuid4().hex
@@ -289,8 +274,16 @@ def serve(folder):
                     provider=who
                 question=req['text'].strip()[:512]
                 if not question: raise Problem('请先输入问题')
-                reply=turn(sys.modules[__name__],folder,who,req['model'],
-                           req.get('token','').strip(),session,history,question,path)
+                from sight import region_for, View
+                b=sys.modules[__name__]
+                region=region_for(b,req)
+                snap=folder/'current.png'
+                view=View(b,region,snap) if region else None
+                try:
+                    reply=turn(b,folder,who,req['model'],req.get('token','').strip(),
+                               session,history,question,view=view)
+                finally:
+                    snap.unlink(missing_ok=True)
                 history=(history+[[question,reply['answer'][:1000]]])[-3:]
                 emit(**reply)
             elif op=='speak':
