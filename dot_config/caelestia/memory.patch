@@ -1,0 +1,276 @@
+--- a/modules/dashboard/Content.qml
++++ b/modules/dashboard/Content.qml
+@@ -22,6 +22,15 @@
+     function selectTab(): void {
+         if (shownTab === requestedTab) return;
+         animateTabs = shownTab >= 0;
++        // Only rebuild a discarded slot if a user transition will cross it.
++        if (animateTabs) {
++            const end = Math.max(shownTab, requestedTab);
++            for (let i = Math.min(shownTab, requestedTab) + 1; i < end; ++i) {
++                const slot = repeater.itemAt(i);
++                if (slot?.savedWidth > 0 && !slot.active)
++                    slot.active = true;
++            }
++        }
+         shownTab = requestedTab;
+     }
+     onRequestedTabChanged: selectTab()
+@@ -169,11 +178,28 @@
+                                 && paneLoader.x + paneLoader.width > view.contentX - 1
+                         }
+
+-                        // Reuse visited tabs until the dashboard wrapper unloads.
++                        // Keep the slot width when an offscreen pane is discarded. A
++                        // collapsed slot would move every page to its right mid-animation.
++                        readonly property bool disposable: modelData.component === mediaComponent
++                            || modelData.component === performanceComponent
++                        property real savedWidth: 0
++                        Layout.preferredWidth: item ? item.implicitWidth : savedWidth
++                        Timer {
++                            interval: 3000
++                            running: paneLoader.disposable && paneLoader.active && !paneLoader.requested
++                                && !view.moving && !!paneLoader.item && !paneLoader.item.visible
++                            onTriggered: {
++                                if (paneLoader.requested || view.moving || !paneLoader.item || paneLoader.item.visible)
++                                    return;
++                                paneLoader.savedWidth = paneLoader.width;
++                                paneLoader.active = false;
++                            }
++                        }
++
+                         // Loading earlier tabs on a timer moves the row under a restored page.
+                         // Only a selection or a live swipe should create another pane.
+                         active: false
+-                        asynchronous: index !== view.currentIndex
++                        asynchronous: index !== view.currentIndex && savedWidth === 0
+                         readonly property bool requested: index === view.currentIndex
+                             || (view.moving && Math.abs(index - view.currentIndex) === 1)
+                         onRequestedChanged: {
+--- a/modules/dashboard/dash/Media.qml
++++ b/modules/dashboard/dash/Media.qml
+@@ -32,15 +32,16 @@
+     }
+
+     Timer {
+-        running: Players.active?.isPlaying ?? false
++        running: root.visible && (Players.active?.isPlaying ?? false)
+         interval: GlobalConfig.dashboard.mediaUpdateInterval
+         triggeredOnStart: true
+         repeat: true
+         onTriggered: Players.active?.positionChanged()
+     }
+
+-    ServiceRef {
+-        service: Audio.beatTracker
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: Audio.beatTracker }
+     }
+
+     CircularProgress {
+@@ -58,7 +59,7 @@
+         wavy: true
+         waveFrequency: 8
+         waveDuration: 2000
+-        wavePaused: !Players.active?.isPlaying
++        wavePaused: !root.visible || !Players.active?.isPlaying
+     }
+
+     CoverArt {
+@@ -172,7 +173,7 @@
+         anchors.bottomMargin: Tokens.padding.large
+         anchors.margins: Tokens.padding.extraLargeIncreased
+
+-        playing: Players.active?.isPlaying ?? false
++        playing: root.visible && (Players.active?.isPlaying ?? false)
+         speed: Audio.beatTracker.bpm / Config.general.mediaGifSpeedAdjustment
+         source: Paths.absolutePath(Config.paths.mediaGif)
+         asynchronous: true
+--- a/modules/dashboard/media/Details.qml
++++ b/modules/dashboard/media/Details.qml
+@@ -29,7 +29,7 @@
+     spacing: Tokens.spacing.extraSmall
+
+     Timer {
+-        running: Players.active?.isPlaying ?? false
++        running: root.visible && (Players.active?.isPlaying ?? false)
+         interval: GlobalConfig.dashboard.mediaUpdateInterval
+         triggeredOnStart: true
+         repeat: true
+--- a/modules/dashboard/media/CoverVisualiser.qml
++++ b/modules/dashboard/media/CoverVisualiser.qml
+@@ -19,8 +19,9 @@
+     readonly property real spacing: Tokens.spacing.medium
+     readonly property real maxMagnitude: (implicitWidth - cover.implicitWidth) / 2 - spacing
+
+-    ServiceRef {
+-        service: Audio.cava
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: Audio.cava }
+     }
+
+     Shape {
+@@ -41,7 +42,7 @@
+             id: bar
+
+             required property int modelData
+-            readonly property real value: Math.max(1e-2, Math.min(1, Audio.cava.values[modelData]))
++            readonly property real value: root.visible ? Math.max(1e-2, Math.min(1, Audio.cava.values[modelData] ?? 0)) : 1e-2
+
+             readonly property real angle: modelData * 2 * Math.PI / GlobalConfig.services.visualiserBars
+             readonly property real dist: shapeEdgeDist + value * root.maxMagnitude
+--- a/modules/dashboard/dash/Resources.qml
++++ b/modules/dashboard/dash/Resources.qml
+@@ -14,16 +14,19 @@
+
+     implicitWidth: layout.implicitWidth + layout.anchors.margins * 2
+
+-    ServiceRef {
+-        service: Cpu
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: Cpu }
+     }
+
+-    ServiceRef {
+-        service: Memory
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: Memory }
+     }
+
+-    ServiceRef {
+-        service: Storage
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: Storage }
+     }
+
+     ColumnLayout {
+--- a/modules/dashboard/Performance.qml
++++ b/modules/dashboard/Performance.qml
+@@ -79,8 +79,9 @@
+                         temperature: Cpu.temperature
+                         accent: Colours.palette.m3primary
+
+-                        ServiceRef {
+-                            service: Cpu
++                        Loader {
++                            active: root.visible
++                            sourceComponent: ServiceRef { service: Cpu }
+                         }
+                     }
+                 }
+@@ -98,8 +99,9 @@
+                         temperature: Gpu.temperature
+                         accent: Colours.palette.m3secondary
+
+-                        ServiceRef {
+-                            service: Gpu
++                        Loader {
++                            active: root.visible
++                            sourceComponent: ServiceRef { service: Gpu }
+                         }
+                     }
+                 }
+--- a/modules/dashboard/performance/StorageCard.qml
++++ b/modules/dashboard/performance/StorageCard.qml
+@@ -21,8 +21,9 @@
+     implicitWidth: layout.implicitWidth + layout.anchors.margins * 2
+     implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
+
+-    ServiceRef {
+-        service: Storage
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: Storage }
+     }
+
+     ColumnLayout {
+--- a/modules/dashboard/performance/MemoryCard.qml
++++ b/modules/dashboard/performance/MemoryCard.qml
+@@ -19,8 +19,9 @@
+     implicitWidth: layout.implicitWidth + Tokens.padding.extraLargeIncreased * 2
+     implicitHeight: layout.implicitHeight + Tokens.padding.large * 2
+
+-    ServiceRef {
+-        service: Memory
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: Memory }
+     }
+
+     ColumnLayout {
+--- a/modules/dashboard/performance/NetworkCard.qml
++++ b/modules/dashboard/performance/NetworkCard.qml
+@@ -16,8 +16,9 @@
+     implicitWidth: Tokens.sizes.dashboard.perfNetworkCardWidth
+     implicitHeight: Tokens.sizes.dashboard.perfNetworkCardHeight
+
+-    ServiceRef {
+-        service: NetworkUsage
++    Loader {
++        active: root.visible
++        sourceComponent: ServiceRef { service: NetworkUsage }
+     }
+
+     ColumnLayout {
+--- a/components/widgets/CoverArt.qml
++++ b/components/widgets/CoverArt.qml
+@@ -47,7 +47,7 @@
+
+             Anim on rotation {
+                 running: true
+-                paused: !Players.active?.isPlaying
++                paused: !root.visible || !Players.active?.isPlaying
+                 from: 360
+                 to: 0
+                 duration: 23500
+--- a/modules/background/Visualiser.qml
++++ b/modules/background/Visualiser.qml
+@@ -16,6 +16,7 @@
+     required property Item wallpaper
+
+     readonly property bool shouldBeActive: Config.background.visualiser.enabled && (!Config.background.visualiser.autoHide || (Hypr.monitorFor(screen)?.activeWorkspace?.toplevels?.values.every(t => t.lastIpcObject?.floating) ?? true))
++    readonly property bool rendering: visible && opacity > 0
+     property real offset: shouldBeActive ? 0 : screen.height * 0.2
+
+     opacity: shouldBeActive ? 1 : 0
+@@ -23,7 +24,7 @@
+     Loader {
+         asynchronous: true
+         anchors.fill: parent
+-        active: root.opacity > 0 && Config.background.visualiser.blur
++        active: root.rendering && Config.background.visualiser.blur
+
+         sourceComponent: MultiEffect {
+             source: root.wallpaper
+@@ -40,7 +41,7 @@
+         id: wrapper
+
+         anchors.fill: parent
+-        layer.enabled: true
++        layer.enabled: root.rendering && Config.background.visualiser.blur
+
+         Loader {
+             asynchronous: true
+@@ -48,7 +49,7 @@
+             anchors.topMargin: root.offset
+             anchors.bottomMargin: -root.offset
+
+-            active: root.opacity > 0
++            active: root.rendering
+
+             sourceComponent: Item {
+                 ServiceRef {
+@@ -75,7 +76,7 @@
+                 }
+
+                 FrameAnimation {
+-                    running: root.opacity > 0 && !bars.settled
++                    running: root.rendering && !bars.settled
+                     onTriggered: bars.advance(frameTime)
+                 }
+             }
