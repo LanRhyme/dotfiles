@@ -1,0 +1,48 @@
+--- a/modules/nexus/PageCompRegistry.qml
++++ b/modules/nexus/PageCompRegistry.qml
+@@ -195,6 +195,7 @@
+         },
+
+         Component { ControlPage { section: "tailnet"; heading: "Tailscale" } },
++        Component { ControlPage { section: "micyou"; heading: "MicYou" } },
+         Component { ControlPage { section: "controls"; heading: "统一控制中心" } },
+         Component { ControlPage { section: "health"; heading: "系统健康中心" } },
+         Component { ControlPage { section: "downloads"; heading: "下载中心" } },
+--- a/modules/nexus/PageRegistry.qml
++++ b/modules/nexus/PageRegistry.qml
+@@ -97,6 +97,7 @@
+
+         {slug:"tailnet", label:"Tailscale", icon:"hub", category:"connectivity",
+          description:"设备、连接诊断、出口节点与 Serve", aliases:"组网 异地网络 VPN 节点 设备 DNS 直连 中继 subnet route magicdns zuwang tailscale ts"},
++        {slug:"micyou",label:"MicYou",icon:"mic",category:"devices",description:"手机麦克风、增益、降噪与连接",aliases:"micyou 麦克风 maikefeng 手机 话筒 USB tailscale"},
+         {slug:"controls",label:"统一控制中心",icon:"tune",category:"system",description:"桌面、外设、后台开关",aliases:"控制中心 kongzhi 快捷 灯效 数位板 Aether"},
+         {slug:"health",label:"系统健康中心",icon:"monitor_heart",category:"system",description:"负载、温度、电池寿命和维护",aliases:"健康 jiankang CPU GPU SSD 电池 备份"},
+         {slug:"downloads",label:"下载中心",icon:"download",category:"management",description:"下载临时文件、最近写入和暂存",aliases:"下载 文件 暂存 xiazai download"},
+--- a/modules/nexus/navpane/NavLocations.qml
++++ b/modules/nexus/navpane/NavLocations.qml
+@@ -29,7 +29,7 @@
+         ["快捷管理","tune",["controls","downloads","health"]],
+         ["个性化","palette",["style","panels","island"]],
+         ["桌面与交互","view_carousel",["windows","tuning","keys","input","ime"]],
+-        ["设备","devices",["display","audio","bluetooth","lights","hardware"]],
++        ["设备","devices",["display","audio","micyou","bluetooth","lights","hardware"]],
+         ["网络","wifi",["network","links","tailnet"]],
+         ["应用","apps",["apps","visibility","startup","packages"]],
+         ["系统","settings",["power","storage","tasks","units","security","services","region"]],
+--- a/modules/nexus/pages/ControlPage.qml
++++ b/modules/nexus/pages/ControlPage.qml
+@@ -141,11 +141,11 @@
+         }
+     }
+     Timer {
+-        interval: root.section==="downloads" ? 3000 : root.section==="health" ? 6000 : 15000
++        interval: root.section==="downloads" ? 3000 : ["health","micyou"].includes(root.section) ? 6000 : 15000
+         repeat: true
+-        running: root.visible && ["home","health","downloads"].includes(root.section) && !root.busy && !root.confirmation
++        running: root.visible && ["home","health","downloads","micyou"].includes(root.section) && !root.busy && !root.confirmation
+         onTriggered: {
+-            if(list.moving || job.running || list.dragging) return
++            if(list.moving || job.running || list.dragging || (root.section==="micyou" && root.activeFocus && list.activeFocus)) return
+             root.backgroundRefresh=true
+             root.request({})
+         }

@@ -1,0 +1,20 @@
+[Unit]
+Description=MicYou CLI for Caelestia
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python -B %h/.config/caelestia/mic-control.py serve
+ExecStopPost=/usr/bin/python -B %h/.config/caelestia/mic-control.py cleanup
+KillSignal=SIGINT
+KillMode=mixed
+TimeoutStopSec=8
+Restart=on-failure
+RestartSec=12
+RestartPreventExitStatus=78
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

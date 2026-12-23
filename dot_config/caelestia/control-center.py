@@ -251,7 +251,7 @@ def controls():
     for title,detail,icon,targets in [
         ('Aether','桌面配置、窗口和布局','dashboard',[('配置','aether'),('动效','tuning'),('窗口','windows')]),
         ('键盘与输入','T87 灯效、触控板与输入法','keyboard',[('灯效','lights'),('指针','input'),('输入法','ime')]),
-        ('声音与设备','音量、输出与设备配对','headphones',[('音频','audio'),('蓝牙','bluetooth')]),
+        ('声音与设备','音量、输出与设备配对','headphones',[('音频','audio'),('麦克风','micyou'),('蓝牙','bluetooth')]),
         ('手机与平板','连接状态、剪贴板和投屏','devices',[('设备','mobile'),('组网','tailnet')]),
         ('常用工具','下载目录、网络与健康状态','widgets',[('下载','downloads'),('网络','links'),('健康','health')])]:
         row(title,detail,[jump(a,k) for a,k in targets],symbol=icon)
@@ -656,7 +656,10 @@ def lights():
 def tailnet():
     runpy.run_path(str(CFG/'tailnet.py'))['render'](globals())
 
-pages=dict(health=system_health,downloads=download_rows,controls=controls,tailnet=tailnet,aether=aether,visibility=visibility,lights=lights,home=home,display=display,hardware=hardware,links=links,units=units,tasks=tasks,
+def micyou():
+    runpy.run_path(str(CFG/'mic-control.py'))['render'](globals())
+
+pages=dict(micyou=micyou,health=system_health,downloads=download_rows,controls=controls,tailnet=tailnet,aether=aether,visibility=visibility,lights=lights,home=home,display=display,hardware=hardware,links=links,units=units,tasks=tasks,
            storage=storage,packages=packages,startup=startup,tuning=tuning,
            mobile=mobile,security=security,logs=logs,backups=backups)
 
