@@ -48,6 +48,27 @@ def differs(a,b):
     return (sum(hist[44:]) > .075*a.width*a.height or ImageStat.Stat(diff).mean[0]>12)
 
 
+def scroll_changed(before,after,box):
+    """Look near the pointer, not at clocks, a distant video or the whole desktop."""
+    if before.size!=after.size:
+        raise desk.Refuse('滚动后画面尺寸已改变')
+    w,h=before.size
+    l,t,r,b=box
+    cx,cy=(l+r)*w//2000,(t+b)*h//2000
+    # Sparse text can change very few pixels on the full screen. Require
+    # changes in separate bands to ignore a single hover or blinking caret.
+    x0,x1=max(0,cx-w//6),min(w,cx+w//6)
+    y0,y1=max(0,cy-h//3),min(h,cy+h//3)
+    crop=(x0,y0,x1,y1)
+    diff=ImageChops.difference(before.crop(crop),after.crop(crop)).convert('L')
+    changed=0
+    for i in range(4):
+        band=diff.crop((0,i*diff.height//4,diff.width,(i+1)*diff.height//4))
+        if sum(band.histogram()[32:]) > max(12,band.width*band.height*.008):
+            changed+=1
+    return changed>=2
+
+
 class View:
     def __init__(self,b,region,path,stream=None):
         self.b, self.region, self.path, self.stream = b,region,path,stream
@@ -86,7 +107,10 @@ class View:
 
     def refresh(self, first):
         self.hide(first)
-        self.reference = self.grab()
+        self.publish(self.grab())
+
+    def publish(self,image):
+        self.reference=image
         self.reference.save(self.path,format='PNG',compress_level=2)
         self.reveal('正在看当前屏' if self.bounded_screen else '正在看选区')
 
@@ -106,13 +130,24 @@ class View:
             raise desk.Refuse('画面已变化，旧操作已取消')
         if desk.focused()!=target:
             raise desk.Refuse('目标窗口已切换')
+        return current
 
     def visual_click(self,target,box):
-        from pointer import click
+        self._pointer(target,box,'click')
+        return '已在核实的落点单击一次，请从新画面判断是否生效'
+
+    def visual_scroll(self,target,box,direction):
+        if direction not in ('up','down'):
+            raise desk.Refuse('未知滚动方向')
+        return self._pointer(target,box,direction)
+
+    def _pointer(self,target,box,action):
+        from pointer import dispatch
+        suffix = '未单击' if action=='click' else '未滚动'
         name,p,x,y,w,h=self.region
         l,t,r,b=box
         if (r-l)>450 or (b-t)>320 or (r-l)*(b-t)>45000:
-            raise desk.Refuse('落点范围过大，请缩小到单个控件')
+            raise desk.Refuse('落点范围过大，请在目标内框一小块')
         px=(l+r)*w//2000
         py=(t+b)*h//2000
         ox,oy=x+px-p['x'],y+py-p['y']
@@ -121,14 +156,19 @@ class View:
             raise desk.Refuse('落点靠近屏幕热区，已停止')
         if p['transform'] not in ('Normal','Flipped180'):
             raise desk.Refuse('当前屏幕旋转方向尚未验证，已停止')
+        baseline=None
         def guard(moved):
+            nonlocal baseline
             if not moved:
                 self.verify(target,box)
                 return
             time.sleep(.065)
             self.check()
             if desk.focused()!=target:
-                raise desk.Refuse('移动后焦点改变，未单击')
+                raise desk.Refuse('移动后焦点改变，'+suffix)
+            if action!='click':
+                # Compare after hover so a highlight is not counted as scrolling.
+                baseline=self.verify(target,[])
             # Check the compositor-reported cursor against a cursor-free
             # capture of the very same crop. Never guess relative motion.
             x0,y0=max(0,px-30),max(0,py-30)
@@ -138,12 +178,12 @@ class View:
             cursor=image_at(self.b,*area,True)
             again=image_at(self.b,*area)
             if differs(clean,again):
-                raise desk.Refuse('指针下方画面不稳定，未单击')
+                raise desk.Refuse('指针下方画面不稳定，'+suffix)
             diff=ImageChops.difference(cursor,clean).convert('L')
             u,v=px-x0,py-y0
             if sum(diff.crop((u-7,v-7,u+8,v+8)).histogram()[25:])<4:
-                raise desk.Refuse('无法确认指针位置，未单击')
+                raise desk.Refuse('无法确认指针位置，'+suffix)
             if desk.niri('overview-state')['is_open'] or desk.focused()!=target:
-                raise desk.Refuse('前台窗口已变化，未单击')
-        click(name,ox,H-1-oy if p['transform']=='Flipped180' else oy,W,H,guard)
-        return '已在核实的落点单击一次，请从新画面判断是否生效'
+                raise desk.Refuse('前台窗口已变化，'+suffix)
+        dispatch(name,ox,H-1-oy if p['transform']=='Flipped180' else oy,W,H,guard,action)
+        return baseline

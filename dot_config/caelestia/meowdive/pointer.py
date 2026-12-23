@@ -6,6 +6,7 @@ from pywayland.protocol_core import Argument, ArgumentType as T, Interface, Prox
 
 U = Argument(T.Uint)
 F = Argument(T.Fixed)
+SCROLL_DELTA = {"up": -36, "down": 36}
 
 
 class Pointer(Interface):
@@ -29,8 +30,8 @@ class PointerProxy(Proxy[Pointer]):
         self._marshal(2, stamp(), 0x110, pressed)
 
     @Pointer.request(U, U, F)
-    def axis(self):
-        raise NotImplementedError
+    def axis(self, delta):
+        self._marshal(3, stamp(), 0, delta)  # wl_pointer.axis.vertical_scroll
 
     @Pointer.request()
     def frame(self):
@@ -74,7 +75,9 @@ def stamp():
     return int(monotonic()*1000) & 0xffffffff
 
 
-def click(name, x, y, w, h, guard):
+def dispatch(name, x, y, w, h, guard, action):
+    if action != "click" and action not in SCROLL_DELTA:
+        raise ValueError("无效的指针动作")
     if not (0 <= x < w and 0 <= y < h):
         raise ValueError('落点越界')
     d = Display()
@@ -106,9 +109,12 @@ def click(name, x, y, w, h, guard):
         ptr.frame()
         d.roundtrip()
         guard(True)
-        ptr.button(1)
-        ptr.frame()
-        ptr.button(0)
+        if action == "click":
+            ptr.button(1)
+            ptr.frame()
+            ptr.button(0)
+        else:
+            ptr.axis(SCROLL_DELTA[action])
         ptr.frame()
         d.roundtrip()
     finally:
