@@ -1,0 +1,355 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -14,6 +14,16 @@
+
+ Singleton {
+     id: root
++    property string draft: ""
++    property string secret: ""
++    property bool overEdge: false
++    property bool overBody: false
++    function track(edge) {
++        overEdge = edge
++        if (edge || overBody) leave.stop()
++        else if (opened && !pinned) leave.restart()
++    }
++    onOverBodyChanged: track(overEdge)
+     property bool locked: true
+     property bool opened: false
+     property bool pinned: false
+@@ -43,11 +53,11 @@
+         monitor = screenName
+         pinned = false
+         opened = true
+-        leave.restart()
++        track(true)
+     }
+     function show() {
+         if (locked) return
+-        if (!opened) monitor = Hypr.focusedMonitor?.name ?? ""
++        if (!opened) monitor = Hypr.focusedMonitor?.name ?? Quickshell.screens[0]?.name ?? ""
+         pinned = true
+         opened = true
+         marking = false
+@@ -63,14 +73,15 @@
+     }
+     function close() {
+         leave.stop()
++        overEdge = false
+         pinned = false
+         picking = false
+         opened = false
+         stop()
+         answer = question = usage = hint = ""
+         needKey = false
+-        ask.clear()
+-        token.clear()
++        draft = ""
++        secret = ""
+     }
+     function send(cmd, args = {}) {
+         if (!opened || locked || busy) return
+@@ -85,8 +96,8 @@
+         }
+         if (cmd === "reset") {
+             answer = question = usage = ""
+-            ask.clear()
+-            token.clear()
++            draft = ""
++            secret = ""
+             needKey = false
+         }
+         action = ["reset","drop"].includes(cmd) ? "" : cmd
+@@ -99,10 +110,10 @@
+         if (queue) { job.write(queue); queue = "" }
+     }
+     function submit() {
+-        if (!ask.text.trim() || busy || (needKey && !token.text.trim())) return
++        if (!draft.trim() || busy || (needKey && !secret.trim())) return
+         box = []
+-        send("ask",{model:modelId,provider:go ? "go":"codex", text:ask.text.trim(),token:go ? token.text:""})
+-        token.clear()
++        send("ask",{model:modelId,provider:go ? "go":"codex", text:draft.trim(),token:go ? secret:""})
++        secret = ""
+     }
+     function receive(data) {
+         if (locked || !opened || stopping) return
+@@ -112,17 +123,16 @@
+         if (data.needKey) { needKey = true; hint = "检查 Go 密钥或权限 · 手填密钥仅本次使用" }
+         if (data.image) { shot = data; hint = "预览已就绪 · 发送时附带此图" }
+         if (data.transcript !== undefined) {
+-            if (data.transcript) ask.text = data.transcript
++            if (data.transcript) draft = data.transcript
+             hint = data.transcript ? "已转写，请核对后发送" : "未识别到语音"
+         }
+         if (data.answer) {
+-            question = ask.text
+-            ask.clear()
++            question = draft
++            draft = ""
+             answer = data.answer
+             usage = data.usage
+             box = data.box
+             needKey = false
+-            scroll.contentY = 0
+             if (canMark) { marking = true; expire.restart() }
+         }
+     }
+@@ -158,39 +168,19 @@
+     Timer {
+         id:leave
+         interval:330
+-        onTriggered: if (!over.hovered && !root.pinned && !root.busy && !root.marking) root.close()
++        onTriggered: if (!root.overBody && !root.overEdge && !root.pinned && !root.busy && !root.marking) root.close()
+     }
+     Timer { id: expire; interval: 3800; onTriggered: root.marking = false }
+
+-    StyledWindow {
+-        id: panel
+-        name: "meowdive"
+-        screen: Quickshell.screens.find(s => s.name === root.monitor) ?? Quickshell.screens[0]
+-        visible: root.panelVisible
+-        WlrLayershell.layer: WlrLayer.Overlay
+-        WlrLayershell.exclusionMode: ExclusionMode.Ignore
+-        WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
+-        anchors.left: true
+-        anchors.bottom: true
+-        implicitWidth: Math.min(432, screen.width - 44)
+-        implicitHeight: Math.min(body.implicitHeight + 36, screen.height - 32)
+-        mask: Region { item: surface }
+-        StyledRect {
++    readonly property Component drawer: Component {
++        Item {
+             id: surface
+-            anchors.fill: parent
++            implicitWidth: Math.min(540, (QsWindow.window?.width ?? 960) - 80)
++            implicitHeight: body.implicitHeight + 36
+             HoverHandler {
+-                id:over
+-                onHoveredChanged: if (hovered) leave.stop(); else leave.restart()
++                onHoveredChanged: root.overBody = hovered
++                Component.onDestruction: if (hovered) root.overBody = false
+             }
+-            transform: Translate {
+-                y: root.panelVisible ? 0 : 24
+-                Behavior on y { NumberAnimation { duration:160; easing.type:Easing.OutCubic } }
+-            }
+-            radius: Tokens.rounding.extraLarge
+-            color: Colours.palette.m3surfaceContainer
+-            border.width: 1
+-            border.color: Colours.palette.m3outlineVariant
+-            clip: true
+             Keys.onEscapePressed: root.close()
+             ColumnLayout {
+                 id: body
+@@ -219,10 +209,10 @@
+                             enabled:!root.busy
+                             onClicked: {
+                                 if (active) return
+-                                const draft=ask.text
++                                const saved=root.draft
+                                 root.send("reset")
+                                 root.go=index===1
+-                                ask.text=draft
++                                root.draft=saved
+                             }
+                         }
+                     }
+@@ -284,9 +274,10 @@
+                 }
+                 Flickable {
+                     id: scroll
++                    Connections { target: root; function onAnswerChanged() { scroll.contentY = 0 } }
+                     visible:!!root.answer && !root.picking
+                     Layout.fillWidth:true
+-                    implicitHeight:Math.min(reply.implicitHeight, Math.max(80,panel.screen.height-620),200)
++                    implicitHeight:Math.min(reply.implicitHeight, Math.max(80,(surface.QsWindow.window?.screen?.height ?? 900)-620),200)
+                     clip:true
+                     contentWidth:width
+                     contentHeight:reply.implicitHeight
+@@ -317,6 +308,8 @@
+                 }
+                 UI.Field {
+                     id: token
++                    text: root.secret
++                    onTextEdited: root.secret = text
+                     visible:root.needKey
+                     Layout.fillWidth:true
+                     echoMode:TextInput.Password
+@@ -325,6 +318,8 @@
+                 }
+                 UI.Field {
+                     id: ask
++                    text: root.draft
++                    onTextEdited: root.draft = text
+                     Layout.fillWidth:true
+                     placeholderText:root.go ? "描述代码或开发工具问题…" : "想问什么？"
+                     enabled:!root.busy
+--- a/modules/drawers/Panels.qml
++++ b/modules/drawers/Panels.qml
+@@ -5,6 +5,7 @@
+ import qs.modules.bar as Bar
+ import qs.modules.dashboard as Dashboard
+ import qs.modules.launcher as Launcher
++import qs.modules.dive
+ import qs.modules.notifications as Notifications
+ import qs.modules.osd as Osd
+ import qs.modules.session as Session
+@@ -26,6 +27,7 @@
+     readonly property alias notifications: notifications
+     readonly property alias session: session
+     readonly property alias sessionWrapper: sessionWrapper
++    readonly property alias dive: dive
+     readonly property alias launcher: launcher
+     readonly property alias dashboard: dashboard
+     readonly property alias popouts: popoutsWrapper.content
+@@ -96,6 +98,43 @@
+         }
+     }
+
++    Item {
++        id: dive
++
++        readonly property bool here: Dive.opened && Dive.monitor === root.screen.name
++        readonly property bool shouldBeActive: here && Dive.panelVisible && !root.screenState.launcher && !launcher.visible
++        property real offsetScale: shouldBeActive ? 0 : 1
++
++        anchors.horizontalCenter: parent.horizontalCenter
++        anchors.horizontalCenterOffset: (root.borderThickness - root.bar.implicitWidth) / 2
++        anchors.bottom: parent.bottom
++        anchors.bottomMargin: (-implicitHeight - 5) * offsetScale
++        onShouldBeActiveChanged: {
++            if (shouldBeActive)
++                implicitHeight = Qt.binding(() => diveContent.implicitHeight)
++            else
++                implicitHeight = implicitHeight
++        }
++        implicitHeight: diveContent.implicitHeight
++        implicitWidth: diveContent.implicitWidth || 540
++        visible: offsetScale < 1
++        enabled: shouldBeActive
++        opacity: 1 - offsetScale
++
++        Behavior on offsetScale {
++            enabled: !root.screenState.launcher && !Dive.locked && Dive.action !== "capture" && !Dive.marking
++            NumberAnimation {
++                duration: Math.round(340 * Tokens.anim.durations.scale)
++                easing.type: Easing.OutCubic
++            }
++        }
++        Loader {
++            id: diveContent
++            active: dive.here || dive.visible
++            sourceComponent: Dive.drawer
++        }
++    }
++
+     Launcher.Wrapper {
+         id: launcher
+
+--- a/modules/drawers/ContentWindow.qml
++++ b/modules/drawers/ContentWindow.qml
+@@ -66,7 +66,7 @@
+     name: "drawers"
+     WlrLayershell.exclusionMode: ExclusionMode.Ignore
+     WlrLayershell.layer: (hasFullscreen && screenState.utilities) || (fsTransitionProg > 0 && contentItem.Config.general.showOverFullscreen) || (hasSpecialWorkspace && hasFullscreenOnNormalWs) ? WlrLayer.Overlay : WlrLayer.Top
+-    WlrLayershell.keyboardFocus: screenState.launcher || screenState.session ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
++    WlrLayershell.keyboardFocus: screenState.launcher || screenState.session ? WlrKeyboardFocus.Exclusive : panels.dive.shouldBeActive ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
+
+     mask: hasFullscreen ? emptyRegion : (focusGrab.active || panels.popouts.isDetached) ? null : regions
+
+@@ -180,6 +180,12 @@
+             id: dashBg
+
+             panel: panels.dashboard
++            deformAmount: 0.1
++        }
++
++        PanelBg {
++            id: diveBg
++            panel: panels.dive
+             deformAmount: 0.1
+         }
+
+@@ -305,6 +311,9 @@
+             dashboard.transform: Matrix4x4 {
+                 matrix: dashBg.deformMatrix
+             }
++            dive.transform: Matrix4x4 {
++                matrix: diveBg.deformMatrix
++            }
+             launcher.transform: Matrix4x4 {
+                 matrix: launcherBg.deformMatrix
+             }
+--- a/modules/drawers/Regions.qml
++++ b/modules/drawers/Regions.qml
+@@ -25,6 +25,12 @@
+         panel: root.panels.dashboard
+         y: 0
+         height: panel.height * (1 - root.panels.dashboard.offsetScale) + root.borderThickness
++    }
++
++    R {
++        panel: root.panels.dive
++        y: root.win.height - height
++        height: panel.height * (1 - root.panels.dive.offsetScale) + root.borderThickness
+     }
+
+     R {
+--- a/modules/drawers/Interactions.qml
++++ b/modules/drawers/Interactions.qml
+@@ -19,6 +19,11 @@
+     required property real borderThickness
+     required property bool fullscreen
+
++    function diveEdge(x: real, y: real): bool {
++        return Math.abs(x - width / 2) <= Math.min(120, width / 5) && y >= height - Math.max(3, Config.border.minThickness, Config.border.thickness)
++    }
++
++    onFullscreenChanged: if (fullscreen && panels?.dive?.here) Dive.close()
+     property point dragStart
+     property bool dashboardShortcutActive
+     property bool osdShortcutActive
+@@ -68,6 +73,7 @@
+     onPressed: event => dragStart = Qt.point(event.x, event.y)
+     onContainsMouseChanged: {
+         if (!containsMouse) {
++            if (panels.dive.here) Dive.track(false)
+             // Only hide if not activated by shortcut
+             if (!osdShortcutActive) {
+                 screenState.osd = false;
+@@ -107,9 +113,9 @@
+             return;
+         }
+
+-        // Use only the bottom seam, below the power button.
+-        if (!pressed && x >= 0 && x < Math.min(120, width / 5) && y >= height - 3
+-                && !screenState.session && !screenState.launcher && !screenState.dashboard) {
++        const atDive = diveEdge(x, y)
++        if (panels.dive.here) Dive.track(atDive)
++        if (atDive && !pressed && !screenState.session && !screenState.launcher && !screenState.dashboard) {
+             popouts.hasCurrent = false
+             Dive.reveal(screen.name)
+             return
+@@ -210,7 +216,9 @@
+         }
+
+         // Show launcher on hover, or show/hide on drag if hover is disabled
+-        if (Config.launcher.showOnHover) {
++        if (pressed && diveEdge(dragStart.x, dragStart.y) && dragY < -Config.launcher.dragThreshold) {
++            screenState.launcher = true
++        } else if (Config.launcher.showOnHover && !panels.dive.here) {
+             if (!screenState.launcher && inBottomPanel(panels.launcher, x, y))
+                 screenState.launcher = true;
+         } else if (pressed && inBottomPanel(panels.launcher, dragStart.x, dragStart.y) && withinPanelWidth(panels.launcher, x, y)) {
+@@ -262,6 +270,10 @@
+     // Monitor individual visibility changes
+     Connections {
+         function onLauncherChanged() {
++            if (root.screenState.launcher && root.panels.dive.here) {
++                Dive.track(false)
++                if (Dive.listening || !Dive.pinned) Dive.close()
++            }
+             // If launcher is hidden, clear shortcut flags for dashboard and OSD
+             if (!root.screenState.launcher) {
+                 root.dashboardShortcutActive = false;
