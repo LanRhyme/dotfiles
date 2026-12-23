@@ -48,6 +48,21 @@ def differs(a,b):
     return (sum(hist[44:]) > .075*a.width*a.height or ImageStat.Stat(diff).mean[0]>12)
 
 
+def wide_box(box):
+    l,t,r,b=box
+    return r-l>450 or b-t>320 or (r-l)*(b-t)>45000
+
+
+def scroll_anchor(box):
+    """Shrink a broad scroll region symmetrically, including odd widths."""
+    if not wide_box(box):
+        return box
+    l,t,r,b=box
+    dx=max(0,(r-l-80)//2)
+    dy=max(0,(b-t-80)//2)
+    return [l+dx,t+dy,r-dx,b-dy]
+
+
 def scroll_changed(before,after,box):
     """Look near the pointer, not at clocks, a distant video or the whole desktop."""
     if before.size!=after.size:
@@ -139,7 +154,7 @@ class View:
     def visual_scroll(self,target,box,direction):
         if direction not in ('up','down'):
             raise desk.Refuse('未知滚动方向')
-        return self._pointer(target,box,direction)
+        return self._pointer(target,scroll_anchor(box),direction)
 
     def drag(self,target,points):
         x,y,u,v=points
@@ -161,8 +176,8 @@ class View:
         suffix = {'click':'未单击','probe':'未拖动','drag':'未拖动'}.get(action,'未滚动')
         name,p,x,y,w,h=self.region
         l,t,r,b=box
-        if (r-l)>450 or (b-t)>320 or (r-l)*(b-t)>45000:
-            raise desk.Refuse('落点范围过大，请在目标内框一小块')
+        if wide_box(box):
+            raise desk.Refuse('未能精确定位目标，已停止指针操作')
         px=(l+r)*w//2000
         py=(t+b)*h//2000
         ox,oy=x+px-p['x'],y+py-p['y']

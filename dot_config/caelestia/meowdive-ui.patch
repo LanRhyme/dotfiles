@@ -238,43 +238,105 @@
 +        if (data.answer) receipt=data.receipt || ""
          if (data.heard) {heard=data.heard;return true}
          if (data.clear) {proposal=null;point=[];shutter=false;heard=""}
+@@ -99,10 +132,10 @@
+     property bool overEdge: false
+     property bool overBody: false
++    property bool waitingForHover: false
+     function track(edge) {
+         overEdge = edge
+-        if (edge || overBody) leave.stop()
+-        else if (opened && !pinned) leave.restart()
++        if (edge) waitingForHover = false
+     }
+-    onOverBodyChanged: track(overEdge)
++    onOverBodyChanged: if (overBody || panelVisible) waitingForHover = false
+     property bool locked: true
+     property bool opened: false
 @@ -189,4 +222,5 @@
          if (!go || busy) return
          secret=hint=""
 +        picking=false
          needKey=!needKey
          if (needKey) send("keyStatus")
-@@ -247,4 +281,5 @@
+@@ -224,6 +258,9 @@
+         if (locked || working) return
+         if (phase) dismissVoice()
+-        if (!opened) monitor = Hypr.focusedMonitor?.name ?? Quickshell.screens[0]?.name ?? ""
+-        pinned = true
++        if (!opened) {
++            monitor = Hypr.focusedMonitor?.name ?? Quickshell.screens[0]?.name ?? ""
++            overEdge = false
++            waitingForHover = true
++        }
+         opened = true
+         marking = false
+@@ -240,6 +277,14 @@
+         hint = "已停止 · 临时图片和上下文已清除"
+     }
++    // Hover dismissal keeps the current conversation. Close and lock still clear it.
++    function collapse() {
++        if (!canCollapse) return
++        opened = false
++        picking = false
++        needKey = false
++        secret = ""
++    }
+     function close() {
+-        leave.stop()
++        waitingForHover = false
+         overEdge = false
+         pinned = false
+@@ -247,4 +292,5 @@
          opened = false
          stop()
 +        clearSteps()
          answer = question = usage = hint = ""
          needKey = false
-@@ -262,4 +297,5 @@
+@@ -255,5 +301,8 @@
+         if (!opened || locked || busy) return
+         if (proposal) discardAction("已取消，未执行")
+-        if (!["reset","drop"].includes(cmd)) pinned = true
++        if (cmd === "ask" || cmd === "capture") {
++            overEdge = false
++            waitingForHover = true
++        }
+         picking = false
+         if (cmd === "capture" || cmd === "drop" || cmd === "reset") {
+@@ -262,4 +311,5 @@
          }
          if (cmd === "reset") {
 +            clearSteps()
              answer = question = usage = ""
              draft = ""
-@@ -279,4 +315,5 @@
+@@ -279,4 +329,5 @@
          if (!draft.trim() || busy || (needKey && !secret.trim())) return
          if (!readyView) {hint="请先选择画面范围或重新框选";return}
 +        clearSteps()
          resetTurn()
          note=scopeName+" · 准备中"
-@@ -343,4 +380,5 @@
+@@ -338,9 +389,9 @@
+         if (go && !models[modelId]) {hint="请先选择可用的视觉模型";return}
+         dismiss.stop()
+-        leave.stop()
+         pinned=picking=opened=overEdge=false
+         stop()
          answer=question=usage=""
          selected=false
 +        clearSteps()
          liveTurns=changes=0
          resetTurn()
-@@ -435,4 +473,5 @@
+@@ -430,9 +481,9 @@
+         if (!Audio.source?.ready || Audio.sourceMuted) {voiceNotice("请先检查麦克风或解除静音");return}
+         if (!loaded && !reader.running) reader.running=true
+-        leave.stop()
+         pinned=false
+         picking=false
          opened=false
          overEdge=false
 +        clearSteps()
          peak=seconds=0
          readyToFinish=false
-@@ -532,119 +571,166 @@
+@@ -532,119 +583,166 @@
          WlrLayershell.exclusionMode:ExclusionMode.Ignore
          WlrLayershell.keyboardFocus:root.composing ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 -        readonly property bool above: root.previewing && root.viewRect.y+root.viewRect.h*root.point[3]/1000 > screen.height-132
@@ -324,7 +386,7 @@
 +                Rectangle {
 +                    x:23; y:parent.height-7;width:11;height:11;rotation:45
 +                    color:bubble.color
-+                }
+                 }
 +                StyledText {
 +                    id:spoken
 +                    anchors.verticalCenter:parent.verticalCenter
@@ -334,7 +396,7 @@
 +                    maximumLineCount:2
 +                    elide:Text.ElideRight
 +                    font:Tokens.font.body.medium
-                 }
++                }
 +            }
 +            StyledRect {
 +                id:pill
@@ -541,14 +603,28 @@
 -            }
          }
      }
-@@ -696,5 +782,5 @@
+@@ -685,8 +783,10 @@
+         }
+     }
++    readonly property bool canCollapse: panelVisible && !pinned && !overBody && !overEdge
++                                       && !busy && !working && !proposal
+     Timer {
+-        id:leave
+-        interval:330
+-        onTriggered: if (!root.overBody && !root.overEdge && !root.pinned && !root.busy && !root.marking) root.close()
++        running: root.canCollapse
++        interval: root.waitingForHover ? 1800 : 330
++        onTriggered: root.collapse()
+     }
+     Timer { id: expire; interval: 3800; onTriggered: root.marking = false }
+@@ -696,5 +796,5 @@
              id: surface
              implicitWidth: Math.min(540, (QsWindow.window?.width ?? 960) - 80)
 -            implicitHeight: body.implicitHeight + 36
 +            implicitHeight: body.implicitHeight + 32
              HoverHandler {
                  onHoveredChanged: root.overBody = hovered
-@@ -704,58 +790,107 @@
+@@ -704,58 +804,107 @@
              ColumnLayout {
                  id: body
 -                x: 18; y: 18
@@ -696,14 +772,14 @@
 +                        text:"ChatGPT 订阅"
                      }
                  }
-@@ -819,5 +954,5 @@
+@@ -819,5 +968,5 @@
                                  }
                              }
 -                            UI.Action {
 +                            Parts.DiveAction {
                                  glyph:"star"
                                  active:root.favorites.includes(row.modelData)
-@@ -830,80 +965,119 @@
+@@ -830,80 +979,119 @@
                  }
                  StyledRect {
 -                    visible: !root.picking
@@ -881,7 +957,7 @@
 +                    visible:root.go && root.needKey && !root.picking
                      Layout.fillWidth:true
                      UI.Field {
-@@ -919,10 +1093,10 @@
+@@ -919,10 +1107,10 @@
                          onAccepted:root.updateKey(false)
                      }
 -                    UI.Action {
@@ -894,7 +970,7 @@
 +                    Parts.DiveAction {
                          text:"恢复原凭据"; visible:root.customKey
                          enabled:!root.busy
-@@ -930,33 +1104,104 @@
+@@ -930,33 +1118,103 @@
                      }
                  }
 -                UI.Field {
@@ -933,7 +1009,6 @@
 +                                font:Tokens.font.body.medium
 +                                placeholderText:"想让我做什么？"
 +                                enabled:!root.busy
-+                                onActiveFocusChanged:if(activeFocus) root.pinned=true
 +                                onAccepted:root.submit()
 +                                Keys.onEscapePressed:root.close()
 +                            }
