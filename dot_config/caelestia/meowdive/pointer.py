@@ -1,5 +1,5 @@
 """Output-bound Wayland absolute pointer. No relative movement or shell input."""
-from time import monotonic
+from time import monotonic, sleep
 from pywayland.client import Display
 from pywayland.protocol.wayland import WlSeat, WlOutput
 from pywayland.protocol_core import Argument, ArgumentType as T, Interface, Proxy
@@ -75,8 +75,33 @@ def stamp():
     return int(monotonic()*1000) & 0xffffffff
 
 
-def dispatch(name, x, y, w, h, guard, action):
-    if action != "click" and action not in SCROLL_DELTA:
+def _drag(ptr, display, x, y, w, h, end, check):
+    """One left-button gesture. Release even on focus loss or cancellation."""
+    ex,ey=end
+    check()
+    try:
+        ptr.button(1)
+        ptr.frame()
+        display.roundtrip()
+        sleep(.06)
+        for i in range(1,13):
+            check()
+            ptr.motion_absolute(x+(ex-x)*i//12,y+(ey-y)*i//12,w,h)
+            ptr.frame()
+            display.roundtrip()
+            sleep(.016)
+        check()
+    finally:
+        ptr.button(0)
+        ptr.frame()
+        display.roundtrip()
+
+
+def dispatch(name, x, y, w, h, guard, action, *, end=None, check=None):
+    if action=='drag':
+        if not end or not check or not (0<=end[0]<w and 0<=end[1]<h):
+            raise ValueError('无效的拖拽终点')
+    elif action not in ('click','probe') and action not in SCROLL_DELTA:
         raise ValueError("无效的指针动作")
     if not (0 <= x < w and 0 <= y < h):
         raise ValueError('落点越界')
@@ -109,6 +134,10 @@ def dispatch(name, x, y, w, h, guard, action):
         ptr.frame()
         d.roundtrip()
         guard(True)
+        if action=='probe':
+            return
+        if action=='drag':
+            return _drag(ptr,d,x,y,w,h,end,check)
         if action == "click":
             ptr.button(1)
             ptr.frame()

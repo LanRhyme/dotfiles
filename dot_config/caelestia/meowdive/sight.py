@@ -141,9 +141,24 @@ class View:
             raise desk.Refuse('未知滚动方向')
         return self._pointer(target,box,direction)
 
-    def _pointer(self,target,box,action):
+    def drag(self,target,points):
+        x,y,u,v=points
+        w,h=self.region[-2:]
+        if max(abs(u-x)*w,abs(v-y)*h)<12000:
+            raise desk.Refuse('拖动距离太短，可能变成单击')
+        def around(px,py):
+            return [px-10,py-10,px+10,py+10]
+        start,finish=around(x,y),around(u,v)
+        # With niri focus-follows-mouse, probe both ends and the midpoint
+        # without holding a button before committing to the gesture.
+        self.verify(target,start)
+        self._pointer(target,around((x+u)//2,(y+v)//2),'probe')
+        dest=self._pointer(target,finish,'probe')
+        self._pointer(target,start,'drag',end=dest,finish=finish)
+
+    def _pointer(self,target,box,action,*,end=None,finish=None):
         from pointer import dispatch
-        suffix = '未单击' if action=='click' else '未滚动'
+        suffix = {'click':'未单击','probe':'未拖动','drag':'未拖动'}.get(action,'未滚动')
         name,p,x,y,w,h=self.region
         l,t,r,b=box
         if (r-l)>450 or (b-t)>320 or (r-l)*(b-t)>45000:
@@ -166,7 +181,9 @@ class View:
             self.check()
             if desk.focused()!=target:
                 raise desk.Refuse('移动后焦点改变，'+suffix)
-            if action!='click':
+            if action=='drag':
+                self.verify(target,finish)
+            if action in ('up','down'):
                 # Compare after hover so a highlight is not counted as scrolling.
                 baseline=self.verify(target,[])
             # Check the compositor-reported cursor against a cursor-free
@@ -185,5 +202,13 @@ class View:
                 raise desk.Refuse('无法确认指针位置，'+suffix)
             if desk.niri('overview-state')['is_open'] or desk.focused()!=target:
                 raise desk.Refuse('前台窗口已变化，'+suffix)
-        dispatch(name,ox,H-1-oy if p['transform']=='Flipped180' else oy,W,H,guard,action)
-        return baseline
+        pos=(ox,H-1-oy if p['transform']=='Flipped180' else oy)
+        if action=='drag':
+            def check():
+                self.check()
+                if desk.niri('overview-state')['is_open'] or desk.focused()!=target:
+                    raise desk.Refuse('窗口焦点改变，已中止拖动')
+            dispatch(name,*pos,W,H,guard,action,end=end,check=check)
+        else:
+            dispatch(name,*pos,W,H,guard,action)
+        return pos if action=='probe' else baseline
