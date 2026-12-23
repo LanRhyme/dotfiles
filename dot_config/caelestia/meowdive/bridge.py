@@ -3,6 +3,7 @@ import base64, ctypes as ct, json, os, re, signal, subprocess as sp, sys, tempfi
 from pathlib import Path
 from urllib import request, error
 from catalog import catalog, DEFAULT
+import speech
 
 HOME = Path.home()
 ASSETS = HOME / '.local/share/meowdive'
@@ -207,42 +208,51 @@ def recognizer():
 def listen(wake):
     global child, finish_voice
     finish_voice=False
-    segments=[]
-    ptr=ct.c_void_p
-    api,model,rec,feed,result,final=recognizer()
+    pipe=api=None
     try:
-        child=sp.Popen(['parec','--raw','--format=s16le','--rate=16000','--channels=1','--latency-msec=80'],
-            stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
-        emit(status='说“小猫”唤醒' if wake else '正在听写')
-        start=time.monotonic()
-        ended=False
-        while wake or time.monotonic()-start<60:
+        # Capture immediately, including the time spent connecting to Vinput.
+        child=sp.Popen(speech.MIC,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.DEVNULL,
+                       start_new_session=True,bufsize=0)
+        if wake:
+            api,model,rec,feed,result,_=recognizer()
+            emit(status='本地等待“小猫”')
+            while not finish_voice:
+                chunk=child.stdout.read(2048)
+                if not chunk: raise Problem('无法读取系统麦克风')
+                if feed(rec,chunk,len(chunk))!=1: continue
+                phrase=json.loads(result(rec))['text'].replace(' ','')
+                if re.search('小猫|小喵|小茂',phrase): break
             if finish_voice:
-                ended=not wake
+                return '',False
+        emit(status='已唤醒 · 请说问题' if wake else '豆包 · 正在听写')
+        start=time.monotonic()
+        pipe=speech.Pipe()
+        last=''
+        tail=None
+        while time.monotonic()-start<60:
+            if finish_voice and tail is None:
+                tail=time.monotonic()+.28
+            if tail and time.monotonic()>=tail:
                 break
-            chunk=child.stdout.read(3200)
+            chunk=child.stdout.read(2048)
             if not chunk: raise Problem('无法读取系统麦克风')
-            if not wake:
-                peak=max(map(abs,memoryview(chunk).cast('h')),default=0)
-                emit(level=round((peak/32768)**.5,3))
-            if feed(rec,chunk,len(chunk))!=1: continue
-            s=json.loads(result(rec))['text'].replace(' ','')
-            if wake:
-                hit=re.search('小猫|小喵|小茂',s)
-                if not hit: continue
-                s=s[hit.end():]
-                wake=False
-                start=time.monotonic()
-                emit(status='已唤醒，请说问题')
-            if s:
-                segments.append(s)
-        if not wake:
-            segments.append(json.loads(final(rec))['text'].replace(' ',''))
-        return '，'.join(filter(None,segments)),ended
+            pipe.send(chunk)
+            peak=max(map(abs,memoryview(chunk).cast('h')),default=0)
+            emit(level=round((peak/32768)**.5,3))
+            if pipe.partial and pipe.partial!=last:
+                last=pipe.partial
+                emit(heard=last[-72:])
+        else:
+            return '',False
+        terminate()
+        return pipe.finish(),True
     finally:
         terminate()
-        api('recognizer_free',None,ptr)(rec)
-        api('model_free',None,ptr)(model)
+        if pipe: pipe.close()
+        if api:
+            api('recognizer_free',None,ct.c_void_p)(rec)
+            api('model_free',None,ct.c_void_p)(model)
+
 
 def serve(folder):
     history=[]
@@ -299,7 +309,7 @@ def serve(folder):
             elif e.code == 401:
                 emit(needKey=True)
             else: emit(error=f'Go 请求失败 · HTTP {e.code}，未切换计费渠道')
-        except Problem as e: emit(error=str(e))
+        except (Problem,speech.SpeechError) as e: emit(error=str(e))
         except (sp.TimeoutExpired,TimeoutError): emit(error='操作超时，已停止')
         except Exception as e: emit(error='请求失败，请检查连接和本地组件 · '+type(e).__name__)
         finally: terminate()

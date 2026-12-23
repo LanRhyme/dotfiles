@@ -1,0 +1,98 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -62,7 +62,8 @@
+         composing=false
+     }
+     function updateTurn(data) {
+-        if (data.clear) {proposal=null;point=[];shutter=false}
++        if (data.heard) {heard=data.heard;return true}
++        if (data.clear) {proposal=null;point=[];shutter=false;heard=""}
+         if (data.shutter !== undefined) shutter=data.shutter
+         if (data.viewRect) viewRect=data.viewRect
+         if (data.point) point=data.point
+@@ -84,6 +85,7 @@
+         return false
+     }
+     function resetTurn() {
++        heard=""
+         shutter=false
+         viewRect=null
+         proposal=null
+@@ -343,7 +345,7 @@
+         liveTurns=changes=0
+         resetTurn()
+         phase="live"
+-        note="请框选共享区域"
++        note="请框选共享区域 · 豆包云端识别"
+         liveJob.running=true
+     }
+     function interruptLive() {
+@@ -393,6 +395,7 @@
+     property string phase: ""
+     property string note: ""
+     property string speech: ""
++    property string heard: ""
+     property bool readyToFinish: false
+     property bool hotword: false
+     property real peak: 0
+@@ -438,14 +441,14 @@
+         resetTurn()
+         phase="starting"
+         speech=""
+-        note="正在启动本地识别…"
++        note=wake ? "本地唤醒 · 等提示再说" : "正在连接 Vinput 豆包…"
+         voiceJob.stdinEnabled=true
+         voiceJob.running=true
+     }
+     function finishVoice() {
+         if (!hearing) return
+         phase="finishing"
+-        note="正在完成转写…"
++        note="豆包 · 正在收尾…"
+         if (readyToFinish && voiceJob.running) voiceJob.signal(10)
+     }
+     function rightCtrl() {
+@@ -478,6 +481,7 @@
+                 return
+             }
+             speech=data.transcript.trim()
++            heard=speech
+             if (!speech) {voiceNotice("没有听清 · 未发送");return}
+             if (speech.length>512) {voiceNotice("转写超过 512 字 · 未发送");return}
+             if (!readyView) {voiceNotice("请先在面板选择画面范围");return}
+@@ -532,7 +536,7 @@
+         anchors.top:above
+         margins.bottom:above ? 0 : 32
+         margins.top:above ? 32 : 0
+-        implicitWidth:Math.min(root.live || root.proposal ? 580 : 382,screen.width-32)
++        implicitWidth:Math.min(root.live || root.proposal ? 580 : root.hearing || root.heard ? 480 : 382,screen.width-32)
+         implicitHeight:64+(review.visible ? review.implicitHeight+16 : root.composing ? 52 : 0)
+         StyledRect {
+             id:pill
+@@ -558,14 +562,14 @@
+                         Layout.fillWidth:true
+                         elide:Text.ElideRight
+                         textFormat:Text.PlainText
+-                        text:root.note
++                        text:root.hearing && root.heard ? root.heard : root.note
+                     }
+                     StyledText {
+-                        visible:root.live || root.executing || root.phase==="sending" || root.hearing
++                        visible:root.live || root.executing || root.phase==="sending" || root.hearing || root.phase==="finishing" || (root.phase==="done" && !!root.heard)
+                         Layout.fillWidth:true
+                         elide:Text.ElideRight
+                         textFormat:Text.PlainText
+-                        text:(root.go ? "Go" : "Codex")+" · "+(!root.live ? root.scopeName+(root.trail ? " · "+root.trail : "") : root.liveTurns+"/12 · "+(root.trail || (root.selected ? "选区共享中 · 变化 "+root.changes : "任务期间发送选区")))
++                        text:root.heard && !root.hearing ? "听到 · "+root.heard : (root.hearing || root.live ? "豆包 · " : "")+(root.go ? "Go" : "Codex")+" · "+(!root.live ? root.scopeName+(root.trail ? " · "+root.trail : "") : root.liveTurns+"/12 · "+(root.trail || (root.selected ? "选区共享中 · 变化 "+root.changes : "任务期间发送选区")))
+                         color:Colours.palette.m3onSurfaceVariant
+                         font:Tokens.font.label.large
+                     }
+@@ -953,7 +957,7 @@
+                     Layout.fillWidth:true
+                     wrapMode:Text.Wrap
+                     color:root.listening ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+-                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : (root.shortcutReady ? "实时会话单独框选 · 双击右 Ctrl 可打断操作" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
++                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : (root.shortcutReady ? "语音经 Vinput 豆包云端转写 · 双击右 Ctrl 打断" : "本地唤醒后用豆包云端转写 · 默认关闭"))
+                 }
+             }
+         }

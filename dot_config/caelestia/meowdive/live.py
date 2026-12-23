@@ -1,4 +1,4 @@
-"""Explicit, temporary screen region + continuous local speech recognition."""
+"""Explicit, temporary screen region + local segmentation and Vinput cloud recognition."""
 import ctypes as ct
 from difflib import SequenceMatcher
 import io
@@ -20,6 +20,7 @@ import uuid
 
 from PIL import Image
 import bridge as b
+import speech
 
 MAX_TURNS = 12
 
@@ -140,12 +141,10 @@ def live(folder, provider, model, token):
     name, logical, x, y, w, h = region
     b.emit(screen=name, rect=dict(x=x-logical['x'], y=y-logical['y'], w=w, h=h),
            status='载入语音')
-    api, keeper, rec, feed, result, _ = b.recognizer()
-    partial = api('recognizer_partial_result', ct.c_char_p, ct.c_void_p)
-    reset = api('recognizer_reset', None, ct.c_void_p)
+    speech.check()
     session = uuid.uuid4().hex
     history = []
-    worker = mic = watcher = None
+    worker = mic = watcher = listener = None
     fd = os.memfd_create('meowdive-frame')
     os.ftruncate(fd,CAPACITY)
     slot = mmap.mmap(fd,CAPACITY)
@@ -178,6 +177,7 @@ def live(folder, provider, model, token):
         spoken = last_partial = ''
         current = question
         b.emit(status='正在理解', clear=True)
+        b.emit(heard=question[-72:])
         slot[ACTIVE]=1
         worker = sp.Popen([sys.executable, '-B', __file__, 'respond'],
                           stdin=sp.PIPE, stdout=sp.PIPE, bufsize=0, pass_fds=(fd,))
@@ -186,18 +186,19 @@ def live(folder, provider, model, token):
 
     commands = b''
     try:
+        mic = sp.Popen(speech.MIC,stdout=sp.PIPE,stdin=sp.DEVNULL,bufsize=0)
+        listener = speech.Conversation()
         watcher = sp.Popen([sys.executable,'-B',__file__,'stream'],pass_fds=(fd,),
                            stdin=sp.PIPE,stdout=sp.PIPE)
         watcher.stdin.write(json.dumps([fd,region]).encode())
         watcher.stdin.close()
-        mic = sp.Popen(['parec', '--raw', '--format=s16le', '--rate=16000',
-                        '--channels=1', '--latency-msec=60'], stdout=sp.PIPE, stdin=sp.DEVNULL)
-        b.emit(status='正在听')
+        b.emit(status='豆包 · 正在听')
         while True:
             now = monotonic()
             if not worker and (now - idle > 180 or turns >= MAX_TURNS):
                 raise b.Problem('已达本次会话上限' if turns >= MAX_TURNS else '空闲已结束')
-            if not worker and now > tail:
+            # Keep the echo reference until the in-flight cloud transcript arrives.
+            if not worker and now > tail and listener.pipe is None:
                 spoken = ''
             if watcher.poll() is not None:
                 raise b.Problem('选区采样停止，请检查屏幕布局')
@@ -218,12 +219,12 @@ def live(folder, provider, model, token):
                     line,commands = commands.split(b'\n',1)
                     if line==b'interrupt':
                         interrupt()
-                        reset(rec)
+                        listener.reset()
                         last_partial = ''
                         continue
                     cmd=json.loads(line)
                     if cmd.get('text'):
-                        reset(rec)
+                        listener.reset()
                         start(cmd['text'].strip())
                     elif pending and worker and cmd.get('nonce')==pending:
                         pending=''
@@ -263,24 +264,25 @@ def live(folder, provider, model, token):
             data = os.read(mic.stdout.fileno(), 3200)
             if not data:
                 raise b.Problem('麦克风已断开')
-            end = feed(rec, data, len(data))
-            if end < 0:
-                raise b.Problem('语音识别中断')
-            if not end:
-                if worker:
-                    part = json.loads(partial(rec))['partial'].replace(' ', '')
-                    if len(part) >= 2 and part != last_partial:
-                        last_partial = part
-                        if not echo(part, spoken):
+            part,question=listener.update(data)
+            if worker and listener.vad.speaking and not spoken and not pending:
+                history=(history+[[current,'用户插话，中止未完成步骤']])[-3:]
+                interrupt()
+            if not question:
+                if part and part!=last_partial:
+                    last_partial=part
+                    if len(part)>=2 and not echo(part,spoken):
+                        if worker:
                             history=(history+[[current,'用户中途改口，取消剩余动作']])[-3:]
                             interrupt()
+                        b.emit(heard=part[-72:])
                 continue
-            last_partial = ''
-            question = json.loads(result(rec))['text'].replace(' ', '')
-            if worker and question in ('停', '暂停', '停一下', '打断', '别说了'):
+            last_partial=''
+            clean=question.strip(' ，。！？、,.!?')
+            if clean in ('停', '暂停', '停一下', '打断', '别说了'):
                 interrupt()
                 continue
-            if len(question) < 2 or echo(question, spoken):
+            if len(clean)<2 or echo(clean,spoken):
                 continue
             if worker:
                 interrupt()
@@ -289,6 +291,7 @@ def live(folder, provider, model, token):
             start(question)
     finally:
         halt(mic)
+        if listener: listener.close()
         halt(worker)
         halt(watcher)
         slot.close()
@@ -315,7 +318,7 @@ if __name__ == '__main__':
             with tempfile.TemporaryDirectory(dir=os.environ['XDG_RUNTIME_DIR'],
                                              prefix='meow-live-') as folder:
                 live(folder, **settings)
-    except b.Problem as exc:
+    except (b.Problem,speech.SpeechError) as exc:
         b.emit(error=str(exc))
     except b.error.HTTPError as exc:
         b.emit(error=f'Go 请求失败 · HTTP {exc.code}')
