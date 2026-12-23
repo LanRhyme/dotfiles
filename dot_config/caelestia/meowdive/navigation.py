@@ -130,7 +130,30 @@ def thumb(im):
     return im.resize((256,160)).convert('RGB')
 
 
-async def settle(view,ring,target,*,waiting=False):
+def same_spot(a,b):
+    """Compare normalized target centers, tolerating a few pixels of drift."""
+    def inside(rect,other):
+        x,y,r,bottom=rect
+        u,v,w,h=other
+        return 2*x-10<=u+w<=2*r+10 and 2*y-10<=v+h<=2*bottom+10
+    return inside(a,b) or inside(b,a)
+
+
+def new_context(before,current,box):
+    """Look for a layout change around the target, excluding the control itself."""
+    from sight import differs
+    w,h=before.size
+    l,t,r,b=box
+    x,y=l*w//1000,t*h//1000
+    right,bottom=r*w//1000,b*h//1000
+    area=(max(0,x-w//5),max(0,y-h//4),min(w,right+w//5),min(h,bottom+h//4))
+    masked=current.copy()
+    region=(max(0,x-4),max(0,y-4),min(w,right+5),min(h,bottom+5))
+    masked.paste(before.crop(region),region)
+    return differs(before.crop(area),masked.crop(area))
+
+
+async def settle(view,ring,target,*,waiting=False,require_stable=False):
     """Wait locally for a stable frame, bounded even on animated pages."""
     before=thumb(view.reference)
     last=None
@@ -141,10 +164,13 @@ async def settle(view,ring,target,*,waiting=False):
         focus(target)
         image=thumb(current)
         changed=not same(before,image)
-        if last is not None and same(last,image) and (changed or not waiting):
+        stable=last is not None and same(last,image)
+        if stable and (changed or not waiting):
             break
         last=image
     else:
+        if require_stable and not stable:
+            raise desk.Refuse('画面仍在变化，未重复操作')
         # Give the planner the newest image without claiming a transition.
         changed=False
     ring.capture(settled=current,verified=changed)
