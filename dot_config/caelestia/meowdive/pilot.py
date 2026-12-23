@@ -355,6 +355,7 @@ class Session:
         self.clicks=[]
         self.blocked=None
         self.replans=0
+        self.pending_scroll=False
         self.refinements=0
         self.refocus=None
         self.unverified=False
@@ -535,7 +536,7 @@ class Session:
             self.stop('窗口已切换，不再继续')
             return
         instruction='根据最新画面和执行结果判断下一步。'
-        if self.scroll_only:
+        if self.scroll_only and not self.pending_scroll:
             if not self.view:
                 self.stop('滚动需要画面，请选择当前屏或框选')
                 return
@@ -557,6 +558,13 @@ class Session:
             instruction='已到预算末轮，只总结实际结果，不再执行。'
             if self.navigation_target:
                 instruction+='只报告已核实的步骤和画面内容，未看到目标要明确说明。'
+        if self.pending_scroll:
+            instruction+=('滚轮已发出，位移待核实，不代表已到页首或页尾。请检查滚动后的最新画面，'
+                          '不要补滚或翻页。看不清时不能声称已成功或已到底。')
+            if self.scroll_only or not remaining:
+                instruction+='只说明能核实的结果，不再操作。'
+            else:
+                instruction+='若目标已可见，继续处理原任务。'
         if self.discarded:
             instruction+=f'上一轮只处理了第一步，后续 {self.discarded} 个动作均未执行。以 results 和最新观察为准。'
             self.discarded=0
@@ -573,10 +581,10 @@ class Session:
             state='正在重新规划'
         b.emit(progress=f'{state} · {self.calls}/{self.limit}',step=self.calls)
         try:
-            if self.blocked:
+            if self.blocked or self.pending_scroll:
                 nav.focus(self.navigation_target)
             raw,self.usage=self.request(prompt)
-            if self.blocked:
+            if self.blocked or self.pending_scroll:
                 nav.focus(self.navigation_target)
             answer,action,self.box=decode(raw,bool(self.view))
             if self.scroll_only and action==dict(tool='observe',value=None):
@@ -605,6 +613,11 @@ class Session:
                 self.stop('已到本轮上限，未执行新操作。'+(self.steps[-1]['result'] if self.steps else ''))
                 return
             self.plan=validate(action)
+            if self.pending_scroll:
+                op,v=self.plan
+                if (op=='scroll' or (op=='shortcut' and v in ('page_down','page_up','home','end'))
+                        or (op=='click' and nav.PAGE.fullmatch(v))):
+                    raise desk.Refuse('已发出滚动，未能核实位移，已避免再次滚动')
             if self.refocus and (self.plan[0]!='click' or not self.box or
                                  desk.control_name(self.plan[1])!=desk.control_name(self.refocus['control'])):
                 raise desk.Refuse('重新定位时目标改变或缺少有效落点，未点击')
@@ -663,32 +676,36 @@ class Session:
             raise desk.NoControl('没有匹配到控件，请根据新画面给出 box')
 
     async def scroll(self,v,target,result):
-        from sight import scroll_changed
+        from sight import scroll_changed,scroll_shift
         self.view.hide()
         before=self.view.visual_scroll(target,self.box,v)
         result.posted_t=self.clock.now()
         self.navigation_target=target
-        # Ignore one-frame flashes and let delayed pages react. These local
-        # checks only publish the final, settled frame to the provider.
-        previous=None
-        for delay in (.23,.36,.39,.27,.25):
+        previous=prior_shift=None
+        # Wait for two consistent frames. Only the settled image, never the
+        # intermediate samples, goes to the next planning request.
+        for delay in (.22,.32,.38,.43,.55,.57,.26):
             await asyncio.sleep(delay)
-            if desk.focused()!=target or desk.niri('overview-state')['is_open']:
-                raise desk.Refuse('滚动后焦点已改变')
+            nav.focus(target)
             current=self.view.grab()
-            if desk.focused()!=target or desk.niri('overview-state')['is_open']:
-                raise desk.Refuse('滚动后窗口已切换')
-            if not scroll_changed(before,current,self.box):
-                previous=None
-                continue
-            if previous is not None and not scroll_changed(previous,current,self.box):
-                self.ring.capture(settled=current)
-                return '已'+label('scroll',v)+'，目标区域已变化'
-            previous=current
-        if previous is not None:
-            raise desk.Refuse('滚动后画面尚未稳定')
-        edge='底' if v=='down' else '顶'
-        raise desk.Refuse('目标区域没有变化，可能已到页'+edge+'或此处无法滚动')
+            nav.focus(target)
+            shift=scroll_shift(before,current,self.box,v)
+            stable=(previous is not None and abs(shift-prior_shift)<=1
+                    and nav.same(nav.thumb(previous),nav.thumb(current))
+                    and not scroll_changed(previous,current,self.box))
+            if stable and shift and prior_shift:
+                break
+            previous,prior_shift=current,shift
+        else:
+            if not stable:
+                raise desk.Refuse('已发出滚动，画面尚未稳定，未追加滚动')
+            shift=0
+        nav.focus(target)
+        self.pending_scroll=not shift
+        self.ring.capture(settled=current,verified=bool(shift))
+        if self.pending_scroll:
+            return '已发出'+label('scroll',v)+'，位移待核实，已刷新画面，请勿补滚'
+        return '已'+label('scroll',v)+'，已核实内容移动'
 
     async def execute(self,cmd,frame):
         result=ExecResult(cmd)
@@ -755,6 +772,8 @@ class Session:
                 self.domain=desk.homepage(v)
                 self.domain_frame=frame.seq
             step=dict(tool=op,value=v,result=feedback)
+            if op=='scroll':
+                step['motionVerified']=not self.pending_scroll
             if op=='click' and self.box:
                 step['box']=self.box
             self.steps.append(step)
@@ -770,8 +789,10 @@ class Session:
                 self.idle_waits=0
             if op=='scroll':
                 self.correction=''
-            elif not pagination and op not in ('observe','shortcut','drag','find'):
-                self.navigation_target=None
+            elif op!='observe':
+                self.pending_scroll=False
+                if not pagination and op not in ('shortcut','drag','find'):
+                    self.navigation_target=None
             if self.forced:
                 self.stop(feedback)
         except desk.NoControl as exc:
@@ -809,7 +830,9 @@ class Session:
         count=sum(1 for s in self.steps if s['tool']!='observe' and not s.get('missingBox'))
         if outcome.status=='done':
             receipt=f'已执行 {count} 步' if count else ''
-            if self.unverified:
+            if self.pending_scroll:
+                receipt+=' · 滚动位移待核实'
+            elif self.unverified:
                 receipt+=' · 未检测到最后一步的画面变化'
             if self.domain and self.ring.newest().seq<=self.domain_frame:
                 self.message='已把 '+self.domain+' 交给 Zen，暂无新画面核实加载结果'

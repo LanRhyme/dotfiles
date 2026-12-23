@@ -84,6 +84,73 @@ def scroll_changed(before,after,box):
     return changed>=2
 
 
+def _edges(image):
+    # Pack each row into bits so testing vertical offsets needs no OpenCV.
+    w,h=image.size
+    gray=image.convert('L').resize((min(480,w),h),Image.Resampling.BILINEAR)
+    w,h=gray.size
+    dx=ImageChops.difference(gray.crop((1,0,w,h)),gray.crop((0,0,w-1,h)))
+    return dx.point(lambda value:255 if value>=17 else 0,mode='1')
+
+
+def _match_shift(old,new,direction):
+    """Find edges that disappeared and reappeared at the same horizontal position."""
+    w,h=old.size
+    stride=((w+7)//8)*8
+    a=int.from_bytes(old.tobytes(),'little')
+    b=int.from_bytes(new.tobytes(),'little')
+    lost,gained=a & ~b,b & ~a
+    if direction=='up':
+        lost,gained=gained,lost
+        a,b=b,a
+    n,m=lost.bit_count(),gained.bit_count()
+    if min(n,m)<22:
+        return 0
+    # A downward wheel moves document content up. Score only the rows that
+    # survive the shift. Exclude fixed headers and unchanged sidebars.
+    def fit(src,dst,removed,added,total,offset):
+        overlap=(removed>>offset).bit_count()+total-(added>>(stride*h-offset)).bit_count()
+        if overlap<max(40,(n+m)*.23):
+            return 0
+        hits=((src>>offset)&added).bit_count()+((removed>>offset)&dst).bit_count()
+        return hits/overlap
+    score=reverse=shift=0
+    for delta in range(1,min(480,2*h//3)+1):
+        offset=delta*stride
+        matches=fit(a,b,lost,gained,m,offset)
+        if matches>score:
+            shift,score=delta,matches
+        reverse=max(reverse,fit(b,a,gained,lost,n,offset))
+    # Nearly identical list rows can differ by just a few glyphs.
+    margin=.006 if score>=.99 else .035
+    if score<.56 or score-reverse<margin:
+        return 0
+    # A moving insertion caret or scrollbar occupies too few columns.
+    support=(a>>(shift*stride)) & gained
+    step=1
+    while step<h:
+        support|=support>>(step*stride)
+        step*=2
+    if (support & ((1<<stride)-1)).bit_count()<8:
+        return 0
+    return shift
+
+
+def scroll_shift(before,after,box,direction):
+    """Check the pointer's column first, then either side inside the approved image."""
+    if before.size!=after.size:
+        raise desk.Refuse('滚动后画面尺寸已改变')
+    a,b=_edges(before),_edges(after)
+    w,h=a.size
+    x=(box[0]+box[2])*w//2000
+    for start,end in ((max(0,x-w//5),min(w,x+w//5)),(0,w//2),(w//2,w)):
+        area=(start,0,end,h)
+        delta=_match_shift(a.crop(area),b.crop(area),direction)
+        if delta:
+            return delta
+    return 0
+
+
 class View:
     def __init__(self,b,region,path,stream=None):
         self.b, self.region, self.path, self.stream = b,region,path,stream
