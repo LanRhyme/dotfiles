@@ -1,0 +1,342 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -114,19 +114,21 @@
+     property bool stopping: false
+     property string queue: ""
+     readonly property bool busy: !!action || stopping
+-    readonly property bool listening: action === "wake" || action === "voice" || action === "dictate"
++    readonly property bool listening: hearing
+     readonly property bool canMark: !!shot && box.length === 4
+     readonly property bool panelVisible: opened && !locked && action !== "capture" && !marking
+
+     function reveal(screenName) {
+-        if (opened || locked) return
++        if (opened || locked || working) return
++        if (phase) dismissVoice()
+         monitor = screenName
+         pinned = false
+         opened = true
+         track(true)
+     }
+     function show() {
+-        if (locked) return
++        if (locked || working) return
++        if (phase) dismissVoice()
+         if (!opened) monitor = Hypr.focusedMonitor?.name ?? Quickshell.screens[0]?.name ?? ""
+         pinned = true
+         opened = true
+@@ -157,10 +159,6 @@
+         if (!opened || locked || busy) return
+         if (!["reset","drop"].includes(cmd)) pinned = true
+         picking = false
+-        if (cmd === "voice" || cmd === "wake" || cmd === "dictate") {
+-            voiceReady = endRequested = false
+-            if (!Audio.source?.ready || Audio.sourceMuted) { hint = "请检查默认麦克风是否可用或已静音"; return }
+-        }
+         if (cmd === "capture" || cmd === "drop" || cmd === "reset") {
+             shot = null
+             box = []
+@@ -172,7 +170,7 @@
+             needKey = false
+         }
+         action = ["reset","drop"].includes(cmd) ? "" : cmd
+-        hint = ({ask:"正在分析…",capture:"正在框选…",dictate:"正在加载听写…",voice:"正在加载本地识别…",wake:"正在加载唤醒词…",speak:"正在本机朗读…"})[cmd] || ""
++        hint = ({ask:"正在分析…",capture:"正在框选…",speak:"正在本机朗读…"})[cmd] || ""
+         queue += JSON.stringify(Object.assign({op:cmd},args)) + "\n"
+         if (job.running) flush()
+         else { job.stdinEnabled = true; job.running = true }
+@@ -189,23 +187,10 @@
+     }
+     function receive(data) {
+         if (locked || !opened || stopping) return
+-        if (data.status) {
+-            hint = data.status
+-            if (listening) {
+-                voiceReady = true
+-                if (endRequested) finishVoice()
+-            }
+-            return
+-        }
+-        const appending = action === "dictate"
+         action = ""
+         hint = data.error || ""
+         if (data.needKey) { needKey = true; hint = "检查 Go 密钥或权限 · 手填密钥仅本次使用" }
+         if (data.image) { shot = data; hint = "预览已就绪 · 发送时附带此图" }
+-        if (data.transcript !== undefined) {
+-            if (data.transcript) draft = ((appending ? draft : "") + data.transcript).slice(0,512)
+-            hint = data.transcript ? "已转写，请核对后发送" : "未识别到语音"
+-        }
+         if (data.answer) {
+             question = draft
+             draft = ""
+@@ -216,35 +201,206 @@
+             if (canMark) { marking = true; expire.restart() }
+         }
+     }
+-    onLockedChanged: if (locked && opened) close()
++    onLockedChanged: if (locked) { dismissVoice(); close() }
+     Connections {
+         target: Audio
+-        function onSourceMutedChanged() { if (Audio.sourceMuted && root.listening) root.stop() }
+-        function onSourceChanged() { if (root.listening) root.stop() }
+-    }
+-    property bool voiceReady: false
+-    property bool endRequested: false
++        function onSourceMutedChanged() {
++            if (Audio.sourceMuted && (root.hearing || root.phase==="finishing")) root.voiceNotice("麦克风已静音 · 未发送")
++        }
++        function onSourceChanged() {
++            if (root.hearing || root.phase==="finishing") root.voiceNotice("麦克风已切换 · 未发送")
++        }
++    }
+     property bool shortcutReady: false
++    property string phase: ""
++    property string note: ""
++    property string speech: ""
++    property bool readyToFinish: false
++    property bool hotword: false
++    property real peak: 0
++    property int seconds: 0
++    readonly property bool hearing: phase === "listening" || phase === "starting"
++    readonly property bool working: hearing || phase === "finishing" || phase === "sending"
+
++    function dismissVoice() {
++        dismiss.stop()
++        phase = note = speech = ""
++        if (voiceJob.running) voiceJob.signal(15)
++    }
++    function voiceNotice(message) {
++        phase="notice"
++        note=message
++        if (voiceJob.running) voiceJob.signal(15)
++        dismiss.interval=5000
++        dismiss.restart()
++    }
++    function beginVoice(wake) {
++        if (locked || working || busy || marking || voiceJob.running) return
++        const screen = Quickshell.screens.find(s=>s.name===(opened ? monitor : Hypr.focusedMonitor?.name)) ?? Quickshell.screens[0]
++        if (!screen || ShellState.componentsFor(screen)?.rootWindow?.hasFullscreen) return
++        const state=ShellState.forScreen(screen)
++        if (!state || state.launcher || state.session) return
++        dismiss.stop()
++        monitor=screen.name
++        if (!Audio.source?.ready || Audio.sourceMuted) {voiceNotice("请先检查麦克风或解除静音");return}
++        if (!loaded && !reader.running) reader.running=true
++        leave.stop()
++        pinned=false
++        picking=false
++        opened=false
++        overEdge=false
++        peak=seconds=0
++        readyToFinish=false
++        hotword=wake
++        phase="starting"
++        speech=""
++        note="正在启动本地识别…"
++        voiceJob.stdinEnabled=true
++        voiceJob.running=true
++    }
+     function finishVoice() {
+-        endRequested = true
+-        hint = "正在完成转写…"
+-        if (voiceReady && job.running) job.signal(10)
++        if (!hearing) return
++        phase="finishing"
++        note="正在完成转写…"
++        if (readyToFinish && voiceJob.running) voiceJob.signal(10)
+     }
+     function rightCtrl() {
+         if (locked) return
+-        if (listening) {
+-            finishVoice()
++        if (hearing) finishVoice()
++        else if (!working) beginVoice(false)
++    }
++    function voiceReply(data) {
++        if (locked || !working) return
++        if (data.error || data.needKey) {
++            voiceNotice(data.error || "请检查 Go 专用密钥或订阅权限")
+             return
+         }
+-        if (busy || marking) return
+-        const screen = Quickshell.screens.find(s=>s.name===(opened ? monitor : Hypr.focusedMonitor?.name)) ?? Quickshell.screens[0]
+-        if (!screen || ShellState.componentsFor(screen)?.rootWindow?.hasFullscreen) return
+-        const state = ShellState.forScreen(screen)
+-        if (!state || state.launcher || state.session) return
+-        show()
+-        voiceReady = endRequested = false
+-        send("dictate")
++        if (data.level !== undefined) { peak=data.level; return }
++        if (data.status) {
++            readyToFinish=true
++            if (phase==="finishing") { voiceJob.signal(10); return }
++            phase="listening"
++            note=data.status
++            if (hotword && note.includes("已唤醒")) {hotword=false; seconds=0}
++            return
++        }
++        if (data.transcript !== undefined) {
++            if (phase!=="finishing" || data.ended!==true || Audio.sourceMuted || !Audio.source?.ready) {
++                voiceNotice("已结束 · 未发送")
++                return
++            }
++            speech=data.transcript.trim()
++            if (!speech) {voiceNotice("没有听清 · 未发送");return}
++            if (speech.length>512) {voiceNotice("转写超过 512 字 · 未发送");return}
++            if (!loaded || (go && !models[modelId])) {voiceNotice("请先在面板中选择可用模型");return}
++            phase="sending"
++            note="等待 "+(go ? models[modelId] : "Codex")+" 回答"
++            voiceJob.write(JSON.stringify({op:"ask",provider:go?"go":"codex",model:modelId,text:speech})+"\n")
++            return
++        }
++        if (data.answer && phase==="sending") {
++            question=speech
++            answer=data.answer
++            usage=data.usage
++            box=[]
++            hint="语音问答 · 只发送了本次转写"
++            phase="done"
++            note="回答已就绪"
++            speech=""
++            voiceJob.stdinEnabled=false
++            dismiss.interval=12000
++            dismiss.restart()
++        }
++    }
++    Process {
++        id:voiceJob
++        command:job.command
++        onStarted: {
++            if (!root.working || root.locked) {voiceJob.signal(15);return}
++            write(JSON.stringify({op:root.hotword?"wake":"dictate"})+"\n")
++        }
++        stdout:SplitParser {
++            onRead:line=>{
++                try { root.voiceReply(JSON.parse(line)) }
++                catch (_) { root.voiceNotice("无法读取语音结果") }
++            }
++        }
++        onExited: if (root.working) root.voiceNotice("语音进程已结束")
++    }
++    Timer { id:dismiss; onTriggered:root.dismissVoice() }
++    Timer { interval:1000; repeat:true; running:root.phase==="listening"; onTriggered:root.seconds++ }
++    StyledWindow {
++        id: voicePill
++        name:"meowdive-voice"
++        screen:Quickshell.screens.find(s=>s.name===root.monitor) ?? Quickshell.screens[0]
++        visible:!!root.phase && !root.locked
++        WlrLayershell.layer:WlrLayer.Overlay
++        WlrLayershell.exclusionMode:ExclusionMode.Ignore
++        WlrLayershell.keyboardFocus:WlrKeyboardFocus.None
++        anchors.bottom:true
++        margins.bottom:32
++        implicitWidth:Math.min(382,screen.width-32)
++        implicitHeight:60
++        StyledRect {
++            id:pill
++            anchors.fill:parent
++            radius:height/2
++            color:Colours.palette.m3surfaceContainer
++            border.width:1
++            border.color:root.hearing ? Colours.palette.m3primary : Colours.palette.m3outlineVariant
++            RowLayout {
++                anchors.fill:parent
++                anchors.leftMargin:16
++                anchors.rightMargin:10
++                spacing:8
++                MaterialIcon {
++                    text:root.hearing ? "mic" : root.phase==="done" ? "check_circle" : root.phase==="notice" ? "info" : "auto_awesome"
++                    color:Colours.palette.m3primary
++                }
++                ColumnLayout {
++                    Layout.fillWidth:true
++                    spacing:3
++                    StyledText {
++                        Layout.fillWidth:true
++                        elide:Text.ElideRight
++                        text:root.note
++                        font:Tokens.font.label.large
++                    }
++                    RowLayout {
++                        visible:root.hearing
++                        StyledRect {
++                            Layout.fillWidth:true
++                            implicitHeight:5
++                            radius:3
++                            color:Colours.palette.m3surfaceVariant
++                            StyledRect {
++                                height:parent.height
++                                width:parent.width*root.peak
++                                radius:3
++                                color:Colours.palette.m3primary
++                                Behavior on width { NumberAnimation { duration:85 } }
++                            }
++                        }
++                        StyledText { text:Math.floor(root.seconds/60)+":"+String(root.seconds%60).padStart(2,"0");font:Tokens.font.label.small }
++                    }
++                }
++                UI.Action {
++                    visible:root.hearing || root.phase==="done"
++                    text:root.phase==="done" ? "查看" : "结束发送"
++                    active:true
++                    onClicked: {
++                        if (root.phase==="done") {root.dismissVoice();root.show()}
++                        else root.finishVoice()
++                    }
++                }
++                UI.Action {
++                    glyph:"close"
++                    subtle:true
++                    Accessible.name:root.hearing ? "取消录音，不发送" : "关闭"
++                    onClicked:root.dismissVoice()
++                }
++            }
++        }
+     }
+     Process {
+         id: shortcut
+@@ -261,7 +417,7 @@
+     IpcHandler {
+         target: "meowdive"
+         function toggle(): void { if (root.opened) root.close(); else root.show() }
+-        function status(): string { return root.opened ? root.action || "open" : "closed" }
++        function status(): string { return root.phase || (root.opened ? root.action || "open" : "closed") }
+     }
+     Process {
+         id: job
+@@ -433,7 +589,7 @@
+                         visible:!root.shot
+                         anchors.centerIn:parent
+                         StyledText { Layout.alignment:Qt.AlignHCenter; text:root.go ? "OpenCode Go  ·  编程与报错分析" : "可以直接提问，或框选报错区域"; font:Tokens.font.body.medium }
+-                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"只在点发送时提交问题和预览图"; color:Colours.palette.m3onSurfaceVariant }
++                        StyledText { Layout.alignment:Qt.AlignHCenter; text:"语音单独发送 · 不附带截图或草稿"; color:Colours.palette.m3onSurfaceVariant }
+                     }
+                     UI.Action {
+                         visible:!!root.shot
+@@ -498,22 +654,22 @@
+                     Keys.onEscapePressed:root.close()
+                 }
+                 RowLayout {
+-                    UI.Action { text:"说话"; glyph:"mic"; enabled:!root.busy; onClicked:root.send("voice") }
+-                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:!root.busy; onClicked:root.send("wake") }
++                    UI.Action { text:"说话"; glyph:"mic"; enabled:!root.busy; onClicked:root.beginVoice(false) }
++                    UI.Action { text:"唤醒"; glyph:"hearing"; enabled:!root.busy; onClicked:root.beginVoice(true) }
+                     Item { Layout.fillWidth:true }
+                     UI.Action {
+                         text:root.busy ? "停止" : "发送"
+                         glyph:root.busy ? "stop" : "arrow_upward"
+                         active:true
+                         enabled:!root.stopping && (root.busy || (!!ask.text.trim() && (!root.needKey || !!token.text.trim())))
+-                        onClicked: { if (root.listening) root.finishVoice(); else if (root.busy) root.stop(); else root.submit() }
++                        onClicked: { if (root.busy) root.stop(); else root.submit() }
+                     }
+                 }
+                 StyledText {
+                     Layout.fillWidth:true
+                     wrapMode:Text.Wrap
+                     color:root.listening ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
+-                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : (root.shortcutReady ? "双击右 Ctrl 开始或结束听写 · 本地识别" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
++                    text:root.hint || (root.picking ? (root.fallback ? "本机目录不可用 · 显示备用列表" : "星标置顶 · DeepSeek 需要工作区允许 Global") : root.shot ? "后续问题仍附带此图 · 点图上 × 移除" : (root.shortcutReady ? "双击右 Ctrl 开始，再双击发送本次语音" : "本地中文识别 · 说“小猫”唤醒 · 默认关闭"))
+                 }
+             }
+         }

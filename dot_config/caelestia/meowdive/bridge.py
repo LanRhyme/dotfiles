@@ -160,7 +160,7 @@ def finish(*_):
     global finish_voice
     finish_voice=True
 
-def listen(wake, manual=False):
+def listen(wake):
     global child, finish_voice
     finish_voice=False
     segments=[]
@@ -181,11 +181,18 @@ def listen(wake, manual=False):
     try:
         child=sp.Popen(['parec','--raw','--format=s16le','--rate=16000','--channels=1','--latency-msec=80'],
             stdout=sp.PIPE,stderr=sp.DEVNULL,start_new_session=True)
-        emit(status='正在听写 · 再双击右 Ctrl 结束' if manual else '说“小猫”唤醒，关闭面板即停止' if wake else '正在听，说完后稍停')
+        emit(status='说“小猫”唤醒' if wake else '正在听写')
         start=time.monotonic()
-        while not finish_voice and (wake or time.monotonic()-start<(60 if manual else 25)):
+        ended=False
+        while wake or time.monotonic()-start<60:
+            if finish_voice:
+                ended=not wake
+                break
             chunk=child.stdout.read(3200)
             if not chunk: raise Problem('无法读取系统麦克风')
+            if not wake:
+                peak=max(map(abs,memoryview(chunk).cast('h')),default=0)
+                emit(level=round((peak/32768)**.5,3))
             if feed(rec,chunk,len(chunk))!=1: continue
             s=json.loads(result(rec))['text'].replace(' ','')
             if wake:
@@ -196,11 +203,10 @@ def listen(wake, manual=False):
                 start=time.monotonic()
                 emit(status='已唤醒，请说问题')
             if s:
-                if not manual: return s
                 segments.append(s)
         if not wake:
             segments.append(json.loads(final(rec))['text'].replace(' ',''))
-        return '，'.join(filter(None,segments))
+        return '，'.join(filter(None,segments)),ended
     finally:
         terminate()
         api('recognizer_free',None,ptr)(rec)
@@ -255,7 +261,8 @@ def serve(folder):
                 run(['paplay','--raw','--format=s16le','--rate=22050','--channels=1'],wav[44:],timeout=180)
                 emit(done=True)
             elif op in ('voice','wake','dictate'):
-                emit(transcript=listen(op=='wake',op=='dictate'))
+                text,ended=listen(op=='wake')
+                emit(transcript=text,ended=ended)
         except error.HTTPError as e:
             if e.code == 403:
                 emit(error='Go 拒绝访问，请核对订阅和区域权限，DeepSeek 需要 Global')
