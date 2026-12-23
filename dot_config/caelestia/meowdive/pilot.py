@@ -15,7 +15,7 @@ import time
 import uuid
 import desktop as desk
 import navigation as nav
-from sight import wide_box
+from sight import differs, wide_box
 
 MAX_REQUESTS=40
 MAX_REFINEMENTS=2
@@ -333,6 +333,19 @@ def actionable(question):
                          question.strip(),re.I))
 
 
+def click_sample(image,box):
+    """A small in-memory comparison area, never a second model attachment."""
+    if not box:
+        return None
+    w,h=image.size
+    l,t,r,b=box
+    area=(max(0,l*w//1000-3),max(0,t*h//1000-3),
+          min(w,(r*w+999)//1000+3),min(h,(b*h+999)//1000+3))
+    sample=image.crop(area)
+    sample.thumbnail((96,64))
+    return sample
+
+
 class DesktopGate(SafetyGate):
     async def finalize(self,cmd,v):
         verdict=await super().finalize(cmd,v)
@@ -368,7 +381,7 @@ class Session:
         self.scroll_only=scroll_direction(question)
         self.navigation_target=None
         self.seen={}
-        self.clicks=[]
+        self.clicks={}  # keyed by result index, local evidence only
         self.blocked=None
         self.replans=0
         self.pending_scroll=None
@@ -468,16 +481,18 @@ class Session:
             return
         if self.view and op=='shortcut':
             current=nav.thumb(self.view.reference)
-            if any(nav.same(old,current) for old in self.seen.get(v,[])):
-                return '重复导航，页面没有进展或已回到原处'
+            for index,old in reversed(self.seen.get(v,[])):
+                if nav.same(old,current):
+                    return '重复导航，页面没有进展或已回到原处',index
             return
         if op=='click' and self.view:
             name=desk.control_name(v)
             box=self.box if self.box and not wide_box(self.box) else None
             current=nav.thumb(self.view.reference)
             pagination=nav.PAGE.fullmatch(v)
-            for target,key,prev,page in self.clicks:
-                same_name=name==key
+            for index in reversed(self.clicks):
+                target,prev,page,_=self.clicks[index]
+                same_name=name==desk.control_name(self.steps[index]['value'])
                 nearby=box and prev and nav.same_spot(box,prev)
                 if not (same_name or nearby):
                     continue
@@ -485,24 +500,37 @@ class Session:
                     raise desk.Refuse('窗口已切换，未重试点击')
                 if pagination and same_name:
                     if nav.same(page,current):
-                        return '重复导航，页面没有进展或已回到原处'
+                        return '重复导航，页面没有进展或已回到原处',index
                     continue
                 if not box or not prev:
-                    return '同名控件已操作过，无法核实不同的落点'
+                    return '同名控件已操作过，无法核实不同的落点',index
                 if nearby:
                     # A changing label, hover highlight or selected state alone
                     # is not evidence of a new page. Ask again on a settled frame.
                     if not (self.blocked and self.blocked['tool']=='click'
                             and self.blocked.get('box') and nav.same_spot(box,self.blocked['box'])
                             and nav.new_context(page,current,prev)):
-                        return '此处已点过，需要核对页面和目标状态'
+                        return '此处已点过，需要核对页面和目标状态',index
                 # A name-only AT-SPI lookup could reactivate the first button.
                 self.by_position=True
             return
-        if any(s['tool']==op and s['value']==v and not s.get('missingBox') for s in self.steps):
-            return '该操作已执行，未再次触发'
+        for index in reversed(range(len(self.steps))):
+            step=self.steps[index]
+            if step['tool']==op and step['value']==v and not step.get('missingBox'):
+                return '该操作已执行，未再次触发',index
 
-    async def recover(self,op,v,reason,*,review_scroll=False):
+    def describe_conflict(self,info):
+        # Recompute on the latest frame, including after an intervening observe.
+        index=info['resultIndex']
+        if index in self.clicks:
+            _,box,_,sample=self.clicks[index]
+            current=click_sample(self.view.reference,box)
+            # A visible change could be hover feedback. It never grants
+            # permission to click again or proves an option was selected.
+            info.update(value=self.steps[index]['value'],box=box,
+                        localChange=differs(sample,current) if sample is not None else None)
+
+    async def recover(self,op,v,reason,index=None,*,review_scroll=False):
         """Wait locally, then return an empty turn so the model gets a fresh frame."""
         if not self.view or self.forced:
             raise desk.Refuse(reason+'，已停止重复步骤')
@@ -518,23 +546,23 @@ class Session:
                 raise desk.Refuse(refusal)
         if self.replans>=MAX_REPLANS:
             raise desk.Refuse(reason+'，两次重新规划仍未找到可执行的新步骤')
-        if self.calls+1>=self.limit and not review_scroll:
-            raise desk.Refuse(reason+'，剩余额度不足以重新规划')
         status='正在复核滚动' if review_scroll else '跳过重复操作 · 正在核对画面'
         self.b.emit(progress=f'{status} {self.replans+1}/{MAX_REPLANS}',point=[])
         self.view.hide()
         if review_scroll:
-            before,box,direction,index=self.pending_scroll
+            before,box,direction,scroll_index=self.pending_scroll
             if await self.check_scroll(target,before,box,direction,review=True):
                 self.pending_scroll=None
                 result='已'+label('scroll',direction)+'，延迟复核确认了内容移动'
-                self.steps[index].update(motionVerified=True,result=result)
+                self.steps[scroll_index].update(motionVerified=True,result=result)
                 reason='已核实先前滚动，本次提议未执行，请根据新画面重新决定'
         else:
             await nav.settle(self.view,self.ring,target,waiting=True,require_stable=True)
         nav.focus(target)
         self.navigation_target=target
         self.blocked=dict(tool=op,reason=reason,executed=False)
+        if index is not None:
+            self.blocked['conflict']=dict(resultIndex=index)
         if op in ('click','scroll'):
             self.blocked.update(value=v,box=self.box)
         elif op=='shortcut':
@@ -554,7 +582,10 @@ class Session:
         self.calls+=1
         self.by_position=False
         remaining=self.limit-self.calls
-        reply_only=bool(self.pending_scroll and (not remaining or self.replans>=MAX_REPLANS))
+        # A verified delayed scroll can continue on its fresh frame. For
+        # unresolved conflicts the last correction must not offer any tools.
+        conflict=self.blocked and self.blocked.get('conflict')
+        reply_only=bool((self.pending_scroll or conflict) and (not remaining or self.replans>=MAX_REPLANS))
         self.plan=None
         b=self.b
         try:
@@ -587,17 +618,27 @@ class Session:
             instruction='已到预算末轮，只总结实际结果，不再执行。'
             if self.navigation_target:
                 instruction+='只报告已核实的步骤和画面内容，未看到目标要明确说明。'
+        if reply_only:
+            instruction=('只读回答。根据当前画面和已执行步骤回答原问题，不再调用工具。'
+                         '内容不全时说明具体缺少什么，不要推测。')
+            if self.blocked:
+                instruction+='被拦下的提议没有执行。'
+        if conflict:
+            self.describe_conflict(conflict)
+            instruction+='blockedAction.conflict.resultIndex 是对应的 results 下标，从 0 开始。'
+            if self.blocked['tool']=='click':
+                instruction+=('localChange 只表示原落点附近是否有明显变化，null 表示无法比较。'
+                              '点击或局部变色不代表已选中，请以当前可见状态为准。')
+                if not reply_only:
+                    instruction+='若目标相邻，请核对是否有不同的可见控件，只框其内部，无法区分时直接回答。'
         if self.pending_scroll:
-            if reply_only:
-                instruction='只读回答。优先回答原问题，逐项说明当前画面能确定的内容。若内容不全，请具体指出缺少什么。'
             instruction+=('滚轮已发出，位移待核实，不代表已到页首或页尾。检查最新画面，不要补滚或翻页。'
                           '看不清时不能声称已成功或已到底。')
-            if reply_only:
-                instruction+='不再调用任何工具。'
-            elif self.scroll_only:
-                instruction+='只报告核实的结果，必要时用 observe 复核。'
-            else:
-                instruction+='优先用可见信息回答，已看到目标可继续原任务的其他步骤，等待加载请用 observe。'
+            if not reply_only:
+                if self.scroll_only:
+                    instruction+='只报告核实的结果，必要时用 observe 复核。'
+                else:
+                    instruction+='优先用可见信息回答，已看到目标可继续原任务的其他步骤，等待加载请用 observe。'
         if self.discarded:
             instruction+=f'上一轮只处理了第一步，后续 {self.discarded} 个动作均未执行。以 results 和最新观察为准。'
             self.discarded=0
@@ -607,7 +648,8 @@ class Session:
         prompt=json.dumps(dict(history=self.history,question=self.question,results=self.steps,
             **({'retryClick':self.refocus} if self.refocus else {}),
             **({'blockedAction':self.blocked} if self.blocked else {}),
-            **({'scrollPending':True,'replyOnly':reply_only} if self.pending_scroll else {}),
+            **({'scrollPending':True} if self.pending_scroll else {}),
+            replyOnly=reply_only,
             observation=context,remaining=remaining,instruction=instruction,
             screen='最新截图' if self.view else '仅文字，无截图'),ensure_ascii=False)
         state='重新定位点击目标' if self.refocus else ('核对执行结果' if self.steps else '正在规划')
@@ -689,9 +731,9 @@ class Session:
                 self.stop(str(exc))
                 return
         try:
-            reason=self.repeat_reason(op,v)
-            if reason:
-                await self.recover(op,v,reason)
+            duplicate=self.repeat_reason(op,v)
+            if duplicate:
+                await self.recover(op,v,*duplicate)
                 return
         except (desk.Refuse,b.Problem) as exc:
             self.stop(str(exc))
@@ -775,7 +817,8 @@ class Session:
             if op=='click' and self.view:
                 feedback=self.click(v,target,title)
                 box=self.box if self.box and not wide_box(self.box) else None
-                self.clicks.append((target,desk.control_name(v),box,nav.thumb(self.view.reference)))
+                image=self.view.reference
+                self.clicks[len(self.steps)]=(target,box,nav.thumb(image),click_sample(image,box))
                 if pagination:
                     result.posted_t=self.clock.now()
                     changed=await nav.settle(self.view,self.ring,target,waiting=True)
@@ -793,7 +836,7 @@ class Session:
                     self.view.drag(target,v)
                 elif op=='shortcut':
                     nav.shortcut(target,v)
-                    self.seen.setdefault(v,[]).append(nav.thumb(self.view.reference))
+                    self.seen.setdefault(v,[]).append((len(self.steps),nav.thumb(self.view.reference)))
                 elif op=='find':
                     nav.find_in_page(target,v)
                 result.posted_t=self.clock.now()
@@ -881,6 +924,8 @@ class Session:
             receipt=f'已执行 {count} 步' if count else ''
             if self.pending_scroll:
                 receipt+=' · 滚动位移待核实'
+            elif self.blocked and 'conflict' in self.blocked:
+                receipt+=' · 已跳过重复操作'
             elif self.unverified:
                 receipt+=' · 未检测到最后一步的画面变化'
             if self.domain and self.ring.newest().seq<=self.domain_frame:
