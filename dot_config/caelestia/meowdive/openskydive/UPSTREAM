@@ -1,0 +1,5 @@
+https://github.com/Anil-matcha/open-skydive
+ccca46659947037fbd21566807e83c683329b83c
+Selected modules from src/openskydive + LICENSE
+MeowDive integration in ../pilot.py and ../desktop.py
+Local change in commands.py: control verb for the existing allowlisted desktop controls

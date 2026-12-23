@@ -1,0 +1,32 @@
+--- a/modules/dive/Dive.qml
++++ b/modules/dive/Dive.qml
+@@ -306,7 +306,7 @@
+             proposal=data.proposal ?? null
+             question=data.question ?? draft
+             if (draft.trim()===question) draft=""
+-            if (trail) hint=trail
++            if (data.receipt || trail) hint=data.receipt || trail
+             answer = data.answer
+             usage = data.usage
+             box = data.box
+@@ -385,7 +385,7 @@
+                         root.answer=data.answer
+                         root.question=data.question
+                         root.usage=data.usage
+-                        root.hint="实时会话 · 已停止共享，保留最后一轮回答"
++                        root.hint=data.receipt || "实时会话 · 已停止共享，保留最后一轮回答"
+                     }
+                 } catch (_) {root.endLive("无法读取实时会话")}
+             }
+@@ -497,9 +497,9 @@
+             box=[]
+             proposal=data.proposal ?? null
+             const local=data.usage==="本地备用"
+-            hint=local ? "已使用本地备用" : trail || "本次语音 · "+scopeName
++            hint=data.receipt || (local ? "已使用本地备用" : trail || "本次语音 · "+scopeName)
+             phase="done"
+-            note=proposal ? "桌面指令 · 点查看确认" : local ? data.answer : "回答已就绪"
++            note=proposal ? "桌面指令 · 点查看确认" : data.receipt || (local ? data.answer : "回答已就绪")
+             speech=""
+             voiceJob.stdinEnabled=false
+             dismiss.interval=12000

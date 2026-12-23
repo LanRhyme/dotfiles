@@ -1,4 +1,6 @@
 """Allowlisted tools and an offline parser for explicit fallback only."""
+import ipaddress
+import socket
 import json
 import re
 import subprocess
@@ -182,9 +184,75 @@ def accessible(op,value,target,verify=None):
     return '已插入文字，未按回车' if op=='type' else '已激活按钮「'+value+'」'
 
 
+def web_request(question):
+    """Only the user's current, affirmative request can enable URL launches."""
+    if re.search(r'不要|别(?:打开|去|访问)|暂不|不(?:要|用|想|能|会|得|许|准|必)|先不|禁止|取消|能看到|是否|看一下|只分析|只说|只看|只想知道|解释|告诉我|如何|怎么|能否介绍|示例|举例|模拟|假如|如果',question):
+        return False
+    return bool(re.search(
+        r'(?:打开|访问|进入|前往|转到|带我去|跳转到|浏览(?!器)|open\b|visit\b|go to\b)'
+        r'[^。！？?\n]{0,72}?(?:网站|官网|主页|首页|网页|页面|网址|站点|web(?:site|page)|https://|[a-z0-9-]+\.[a-z]{2,})',
+        question,re.I))
+
+
+def homepage(value):
+    # Accept canonical ASCII hostnames only, no credentials, ports or payloads.
+    m=re.fullmatch(r'https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,4}[a-z]{2,24})/?',value,re.I|re.ASCII)
+    if not m or len(value)>160:
+        raise Refuse('只能打开公开 HTTPS 主页，不能包含账号、端口、路径或参数')
+    host=m[1].lower()
+    if host.rsplit('.',1)[1] in ('localhost','local','internal','lan','home','corp','arpa','test','invalid','onion','localdomain'):
+        raise Refuse('不允许打开内网或保留域名')
+    return host
+
+
+def public_addresses(host):
+    try:
+        addresses={ipaddress.ip_address(r[4][0]) for r in socket.getaddrinfo(
+            host+'.',443,type=socket.SOCK_STREAM)}
+    except (ValueError,OSError) as exc:
+        raise Refuse('无法核实域名的公网地址，未访问 '+host) from exc
+    for addr in addresses:
+        if not addr.is_global or addr.is_multicast or addr.is_reserved or addr.is_loopback or addr.is_link_local:
+            raise Refuse('域名包含非公网地址，未访问 '+host)
+    if not addresses:
+        raise Refuse('没有可核实的公网地址，未访问 '+host)
+
+
+def zen_windows():
+    ids=APPS['浏览器'][2]
+    return [w for w in niri('windows') if (w.get('app_id') or '').lower() in ids]
+
+
+def zen(host=None):
+    target=None
+    if host:
+        public_addresses(host)
+        call('gtk-launch',APPS['浏览器'][0],'https://'+host+'/')
+    else:
+        wins=zen_windows()
+        if wins:
+            win=max(wins,key=lambda w:(bool(w.get('is_focused')),(w.get('focus_timestamp') or {}).get('secs',0)))
+            target=win['id']
+            if not win.get('is_focused'):
+                call('niri','msg','action','focus-window','--id',str(target))
+        else:
+            call('gtk-launch',APPS['浏览器'][0])
+    until=time.monotonic()+5
+    while True:
+        if any(w.get('is_focused') and (target is None or w['id']==target) for w in zen_windows()):
+            return 'Zen 已在前台'+('，已请求打开 '+host+'，需从新画面核实页面' if host else '')
+        if time.monotonic()>=until:
+            raise Refuse('已请求打开 '+(host or 'Zen')+'，未确认 Zen 窗口在前台')
+        time.sleep(.12)
+
+
 def execute(op, value, target):
     if op=='help':
         return ('打开我的浏览器、启动 IDEA、打开文件管理器、打开终端、打开 VS Code、打开 Zed、打开 ChatGPT、切换到浏览器、切到工作区 2、关闭当前窗口、音量调到 30%、亮度调到 60%、麦克风静音、切换麦克风、打开浏览器并搜索 Linux、点击保存按钮、输入文字你好')
+    if op=='launch' and value not in APPS:
+        return zen(homepage(value))
+    if op=='launch' and value=='浏览器':
+        return zen()
     if op in ('launch','focus'):
         desktop, label, ids = APPS[value]
         if op=='launch':

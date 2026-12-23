@@ -8,7 +8,7 @@ import speech
 HOME = Path.home()
 ASSETS = HOME / '.local/share/meowdive'
 GO = 'https://opencode.ai/inference/go/'
-from pilot import GUIDE, turn
+from pilot import GUIDE, turn, chat_request, chat_result
 child = None
 
 class Problem(Exception):
@@ -112,7 +112,8 @@ def go_request(route, token, session, body=None):
         return json.load(response)
 
 def ask_go(token, session, prompt, path, model=DEFAULT):
-    entry=catalog()[0].get(model)
+    tool_models=set()
+    entry=catalog(tool_models=tool_models)[0].get(model)
     if not entry:
         raise Problem('模型不在当前 Go 视觉目录中，请重新选择')
     route=entry[1]
@@ -129,9 +130,9 @@ def ask_go(token, session, prompt, path, model=DEFAULT):
     if route=='chat':
         parts=[dict(type='text',text=prompt)]
         if encoded: parts.append(dict(type='image_url',image_url=dict(url=url)))
-        result=call('openai/v1/chat/completions',model=model,stream=False,
-                    messages=[dict(role='system',content=GUIDE),dict(role='user',content=parts)])
-        text=result['choices'][0]['message']['content']
+        body=chat_request(parts,model in tool_models and json.loads(prompt)['remaining']>0)
+        result=call('openai/v1/chat/completions',model=model,stream=False,**body)
+        text=chat_result(result['choices'][0], 'tools' in body)
     elif route=='messages':
         parts=[dict(type='text',text=prompt)]
         if encoded: parts.append(dict(type='image',source=dict(type='base64',media_type='image/png',data=encoded)))
@@ -165,22 +166,6 @@ def ask_codex(prompt,path,cwd):
         args+=['--image',str(path)]
     text=run(args+['-'],(GUIDE+'\n'+prompt).encode(),120,cwd,env).decode()
     return text,'Codex · ChatGPT'
-
-def parse(text,has_image):
-    text=text.strip()
-    if not text:
-        raise Problem('模型未返回正文')
-    try:
-        data=json.loads(text[text.index('{'):text.rindex('}')+1])
-        answer=data['answer']
-        if not isinstance(answer,str) or not answer.strip(): raise ValueError()
-        box=data.get('box',[])
-        if not (has_image and isinstance(box,list) and len(box)==4 and all(type(i) is int for i in box)
-                and 0<=box[0]<box[2]<=1000 and 0<=box[1]<box[3]<=1000):
-            box=[]
-        return answer[:5000],box
-    except (KeyError,TypeError,ValueError):
-        return text[:5000],[]
 
 finish_voice=False
 

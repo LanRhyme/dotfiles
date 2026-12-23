@@ -21,7 +21,7 @@ def read(path):
     except (OSError,ValueError): pass
     return {}
 
-def catalog():
+def catalog(*, tool_models=None):
     go=read(CACHE).get('opencode-go')
     rows=go.get('models') if isinstance(go,dict) else None
     if not isinstance(rows,dict) or not rows:
@@ -36,6 +36,8 @@ def catalog():
         api=cfg.get('api',go.get('api',''))
         if not api.startswith('https://opencode.ai/inference/go/'): continue
         route=ROUTES.get((api.split('/go/')[1].rstrip('/'),cfg.get('npm',go.get('npm','@ai-sdk/openai-compatible'))))
+        if route=='chat' and row.get('tool_call') is True and tool_models is not None:
+            tool_models.add(i)
         if route: out[i]=(str(row.get('name') or i)[:96],route)
     return out,False
 
