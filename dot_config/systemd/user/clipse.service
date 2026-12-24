@@ -1,11 +1,14 @@
 [Unit]
 Description=Clipse X11 and Wayland clipboard bridge
 PartOf=graphical-session.target
-After=graphical-session-pre.target
+After=graphical-session-pre.target niri.service
 ConditionFileIsExecutable=%h/.local/bin/clipse
 
 [Service]
 Type=simple
+ExecStartPre=/usr/bin/test -n "${DISPLAY}"
+ExecStartPre=/usr/bin/test -n "${WAYLAND_DISPLAY}"
+ExecStartPre=/usr/bin/test -S "%t/${WAYLAND_DISPLAY}"
 ExecStart=%h/.local/bin/clipse
 Restart=on-failure
 RestartSec=3
