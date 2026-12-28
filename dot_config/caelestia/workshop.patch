@@ -1333,7 +1333,7 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopSettings.qml after/modul
 +    Hint {
 +        visible: panel.ready && !!text
 +        text: panel.effects ? (panel.draft["@mouse"] === false ? "鼠标互动已关闭，视差同时暂停"
-+             : panel.draft["@parallax"] === "custom" ? "在桌面空白处移动鼠标查看效果，画面边缘露底时可调低强度" : "")
++             : panel.draft["@parallax"] === "custom" ? "在桌面空白处移动鼠标查看效果，铺满画面的图层会按需放大以免露边" : "")
 +             : panel.unsupported ? "本页不提供外部程序快捷方式和自定义贴图导入" : ""
 +    }
 +    Hint {

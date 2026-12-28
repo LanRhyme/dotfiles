@@ -3,6 +3,7 @@ import hashlib
 import html
 import struct
 import json
+import math
 from io import BytesIO
 import os
 import re
@@ -557,6 +558,51 @@ def settings(wid, payload=None):
                 native=native if isinstance(native, bool) else None, unsupported=unsupported)
 
 
+def overscan_layers(scene, amount, influence):
+    """Leave enough image beyond each edge for the full cursor travel."""
+    projection = scene["general"].get("orthogonalprojection")
+    if not isinstance(projection, dict) or projection.get("auto"):
+        return
+    width, height = projection.get("width"), projection.get("height")
+    if not all(type(n) in (int, float) and 0 < n <= 65536 for n in (width, height)):
+        return
+
+    def vector(raw, length):
+        if not isinstance(raw, str):
+            raise ValueError
+        values = tuple(map(float, raw.split()))
+        if len(values) != length or not all(math.isfinite(v) for v in values):
+            raise ValueError
+        return values
+
+    # CScene centers the cursor at 0.5. CImage multiplies BOTH axes by
+    # scene width and (layer depth + amount), even on a non-square canvas.
+    travel = width * amount * influence * 0.5
+    for layer in scene["objects"]:
+        if (not isinstance(layer, dict) or "image" not in layer or "parent" in layer
+                or layer.get("alignment", "center") != "center"):
+            continue
+        try:
+            if any(vector(layer.get("angles", "0 0 0"), 3)):
+                continue
+            x, y, _ = vector(layer.get("origin"), 3)
+            w, h = vector(layer.get("size"), 2)
+            sx, sy, sz = vector(layer.get("scale", "1 1 1"), 3)
+            dx, dy = vector(layer.get("parallaxDepth", "0 0"), 2)
+        except ValueError:
+            # Preserve scripted transforms and property bindings verbatim.
+            continue
+        half_w, half_h = w * abs(sx) / 2, h * abs(sy) / 2
+        need_x, need_y = max(x, width - x), max(y, height - y)
+        if half_w < need_x or half_h < need_y:
+            continue  # Foreground element, not a layer covering the canvas.
+        # Account for existing margins and leave two texels for filtering.
+        factor = max((need_x + travel * abs(dx + amount) + 2) / half_w,
+                     (need_y + travel * abs(dy + amount) + 2) / half_h)
+        if 1 < factor <= 1.25:
+            layer["scale"] = f"{sx * factor:.9g} {sy * factor:.9g} {sz:.9g}"
+
+
 def parallax_project(item, scene, strength):
     # The engine resolves the directory before scene.pkg. Override only the camera
     # in a private directory; all models, textures and scripts stay in the package.
@@ -573,8 +619,10 @@ def parallax_project(item, scene, strength):
         if not link.is_symlink() or link.readlink() != package:
             raise OSError("unexpected scene link")
     put(dst / "project.json", (folder / "project.json").read_bytes())
-    scene["general"].update(cameraparallax=True, cameraparallaxamount=0.22,
-                            cameraparallaxdelay=4.0, cameraparallaxmouseinfluence=strength * 0.0025)
+    amount, influence = 0.22, strength * 0.0025
+    overscan_layers(scene, amount, influence)
+    scene["general"].update(cameraparallax=True, cameraparallaxamount=amount,
+                            cameraparallaxdelay=4.0, cameraparallaxmouseinfluence=influence)
     put(dst / "scene.json", json.dumps(scene, ensure_ascii=False, allow_nan=False).encode())
     return str(dst)
 
