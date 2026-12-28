@@ -1,5 +1,7 @@
 """Caelestia 的 Wallpaper Engine 工坊桥接，只读公开目录，订阅由 Steam 处理"""
 import hashlib
+import html
+import struct
 import json
 from io import BytesIO
 import os
@@ -354,6 +356,263 @@ def prepare(wid):
     return {"wall": str(target)}
 
 
+# Scene preferences are private to Caelestia. Only explicit, still valid overrides
+# survive an update of the workshop project. Never evaluate scripts from metadata.
+PREFS = STATE / "workshop" / "settings"
+SAFE_KEY = re.compile(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,99}")
+CLAUSE = re.compile(r"""([\w.-]+)\.value\s*(==?=?|!==?|>=?|<=?)\s*(true|false|-?\d+(?:\.\d+)?|['"][\w .-]{0,80}['"])""", re.ASCII)
+
+
+def conditions(expr):
+    if not isinstance(expr, str) or not expr or len(expr) > 1200:
+        return []
+    groups = []
+    for group in expr.split("||"):
+        terms = []
+        for term in group.split("&&"):
+            if not (m := CLAUSE.fullmatch(term.strip())):
+                return []
+            name, op, val = m.groups()
+            terms.append([name, op, val.strip("'\"")])
+        groups.append(terms)
+    return groups
+
+
+def plain(text):
+    raw = re.sub(r"<[^>]*>", " ", str(text)[:2048])
+    clean = re.sub(r"[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]", "", html.unescape(raw))
+    return " ".join(clean.split())[:120]
+
+
+def author_row(name, prop):
+    kind = prop.get("type")
+    val = prop.get("value")
+    row = dict(key=name, label=plain(prop.get("text", "")) or name, kind=kind,
+               when=conditions(prop.get("condition")))
+    if kind == "bool" and isinstance(val, bool):
+        row["default"] = val
+    elif kind == "slider":
+        lo, hi, val = float(prop["min"]), float(prop["max"]), float(val)
+        if not -1e9 <= lo < hi <= 1e9 or not lo <= val <= hi:
+            return
+        step = float(prop.get("step", 0))
+        if not 0 < step <= hi-lo:
+            step = (hi-lo)/100 if prop.get("fraction") or hi-lo < 1 else 1
+        precision = min(6, max(int(prop.get("precision", 0)), *(
+            len(f"{v:.6f}".rstrip("0").split(".")[-1]) for v in (step, val, lo))))
+        row.update(lo=lo, hi=hi, step=step, precision=precision, default=val)
+    elif kind == "combo" and isinstance(prop.get("options"), list):
+        opts = []
+        for pair in prop["options"][:100]:
+            v = str(pair["value"])
+            if len(v) <= 128 and v.isprintable():
+                opts.append([v, plain(pair["label"]) or v])
+        if not any(entry[0] == str(val) for entry in opts):
+            return
+        row.update(options=opts, default=str(val))
+    elif kind == "color" and isinstance(val, str):
+        rgb = [float(ch) for ch in val.split()]
+        if len(rgb) != 3 or not all(0 <= v <= 1 for v in rgb):
+            return
+        row["default"] = "#" + "".join(f"{round(v*255):02X}" for v in rgb)
+    elif kind == "textinput" and isinstance(val, str) and len(val) <= 256 and val.isprintable():
+        row["default"] = val
+    else:
+        return
+    return row
+
+
+def scene_config(folder, meta):
+    """Read only the bounded scene descriptor of a standard packed project."""
+    if meta.get("file") != "scene.json" or (folder / "scene.json").exists():
+        return
+    package = media(folder, "scene.pkg", {".pkg"})
+    if not package:
+        return
+
+    with package.open("rb") as stream:
+        def number():
+            return struct.unpack("<I", stream.read(4))[0]
+
+        if number() != 8 or not re.fullmatch(rb"PKGV[0-9]{4}", stream.read(8)):
+            return
+        count = number()
+        if count > 32768:
+            return
+        descriptor = None
+        for _ in range(count):
+            length = number()
+            if not 0 < length <= 1024 or stream.tell() > 4_194_304:
+                return
+            filename = stream.read(length)
+            offset, size = number(), number()
+            if filename == b"scene.json":
+                descriptor = (offset, size)
+        if not descriptor or not 0 < descriptor[1] <= 4_194_304:
+            return
+        stream.seek(descriptor[0], 1)
+        scene = json.loads(stream.read(descriptor[1]))
+        if (isinstance(scene, dict) and isinstance(scene.get("general"), dict)
+                and isinstance(scene.get("objects"), list)):
+            return scene
+
+
+def schema(item):
+    folder = Path(item["path"])
+    if item["kind"] != "scene":
+        raise Problem("仅场景壁纸支持这些设置")
+    descriptor = media(folder, "project.json", {".json"})
+    if not descriptor or descriptor.stat().st_size > 8_388_608:
+        raise Problem("未找到场景配置")
+    meta = json.loads(descriptor.read_text(encoding="utf-8-sig"))
+    try:
+        scene = scene_config(folder, meta)
+    except (ValueError, OSError, struct.error, RecursionError):
+        scene = None
+    props = (meta.get("general") or {}).get("properties") or {}
+    rows = []
+    unsupported = set()
+    if isinstance(props, dict):
+        for name, p in props.items():
+            if not isinstance(p, dict) or not SAFE_KEY.fullmatch(name) or name in {"__proto__", "constructor", "prototype"}:
+                continue
+            if name == "schemecolor" or p.get("type") in ("group", "text", None):
+                continue
+            try:
+                if row := author_row(name, p):
+                    rows.append((float(p.get("order", p.get("index", 0))), row))
+                else:
+                    unsupported.add(str(p.get("type")))
+            except (KeyError, ValueError, OverflowError, TypeError):
+                continue
+    rows.sort(key=lambda entry: entry[0])
+    return [r for _, r in rows[:256]], scene, bool(unsupported)
+
+
+def valid_value(row, value):
+    kind = row["kind"]
+    if kind == "bool":
+        return type(value) is bool
+    if kind == "slider":
+        return type(value) in (int, float) and row["lo"] <= value <= row["hi"]
+    if kind == "combo":
+        return any(op[0] == value for op in row["options"])
+    if kind == "color":
+        return isinstance(value, str) and re.fullmatch("#[0-9a-fA-F]{6}", value)
+    return isinstance(value, str) and len(value) <= 256 and value.isprintable()
+
+
+def normalize(values, rows, scene, strict=False):
+    result = {}
+    by_name = {r["key"]: r for r in rows}
+    for k, v in values.items():
+        if k in ("@mouse", "@particles") and type(v) is bool:
+            default = True
+        elif k == "@parallax" and (v in ("author", "off") or (v == "custom" and scene is not None)):
+            default = "author"
+        elif k == "@strength" and type(v) is int and 1 <= v <= 100:
+            default = 35
+        elif k == "@volume" and type(v) is int and 0 <= v <= 100:
+            default = 0
+        elif k in by_name and valid_value(by_name[k], v):
+            default = by_name[k]["default"]
+        elif strict:
+            raise Problem("选项已变化或数值超出范围，请重新打开设置")
+        else:
+            continue
+        if v != default:
+            result[k] = v
+    return result
+
+
+def preferences(wid, rows, scene):
+    path = PREFS / (wid + ".json")
+    try:
+        values = json.loads(path.read_text()) if path.stat().st_size <= 65536 else {}
+        if isinstance(values, dict):
+            return normalize(values, rows, scene)
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def settings(wid, payload=None):
+    item = find(wid)
+    rows, scene, unsupported = schema(item)
+    saved = preferences(wid, rows, scene)
+    if payload is not None:
+        values = json.loads(payload)
+        if not isinstance(values, dict):
+            raise Problem("设置格式无效")
+        clean = normalize(values, rows, scene, strict=True)
+        data = json.dumps(clean, ensure_ascii=False).encode()
+        if len(data) > 65536:
+            raise Problem("设置内容过长")
+        changed = saved != clean
+        if changed:
+            put(PREFS / (wid + ".json"), data)
+        return dict(id=wid, values=clean, changed=changed)
+    native = None if scene is None else scene["general"].get("cameraparallax", False)
+    return dict(id=wid, rows=rows, values=saved, custom=scene is not None,
+                native=native if isinstance(native, bool) else None, unsupported=unsupported)
+
+
+def parallax_project(item, scene, strength):
+    # The engine resolves the directory before scene.pkg. Override only the camera
+    # in a private directory; all models, textures and scripts stay in the package.
+    folder = Path(item["path"])
+    dst = CACHE / "scenes" / (item["id"] + "-" + key(str(folder))[:12])
+    dst.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if dst.is_symlink():
+        raise OSError("invalid scene cache")
+    package = folder / "scene.pkg"
+    link = dst / "scene.pkg"
+    try:
+        link.symlink_to(package)
+    except FileExistsError:
+        if not link.is_symlink() or link.readlink() != package:
+            raise OSError("unexpected scene link")
+    put(dst / "project.json", (folder / "project.json").read_bytes())
+    scene["general"].update(cameraparallax=True, cameraparallaxamount=0.22,
+                            cameraparallaxdelay=4.0, cameraparallaxmouseinfluence=strength * 0.0025)
+    put(dst / "scene.json", json.dumps(scene, ensure_ascii=False, allow_nan=False).encode())
+    return str(dst)
+
+
+def scene_options(item):
+    if not (PREFS / (item["id"] + ".json")).is_file():
+        return item["path"], ["--silent"]
+    rows, scene, _ = schema(item)
+    values = preferences(item["id"], rows, scene)
+    volume = values.get("@volume", 0)
+    args = ["--volume", str(volume)] if volume else ["--silent"]
+    path = item["path"]
+    if not values.get("@particles", True):
+        args.append("--disable-particles")
+    mouse = values.get("@mouse", True)
+    if not mouse:
+        args.append("--disable-mouse")
+    mode = values.get("@parallax", "author")
+    if mode == "off" or not mouse:
+        args.append("--disable-parallax")
+    elif mode == "custom" and scene is not None:
+        try:
+            path = parallax_project(item, scene, values.get("@strength", 35))
+        except (OSError, ValueError, RecursionError):
+            print("无法创建视差配置，使用作者原场景", file=sys.stderr)
+    for row in rows:
+        name = row["key"]
+        if name not in values:
+            continue
+        value = values[name]
+        if row["kind"] == "color":
+            value = " ".join(f"{int(value[i:i+2],16)/255:.7f}" for i in (1,3,5))
+        elif row["kind"] == "bool":
+            value = "true" if value else "false"
+        args.extend(["--set-property", f"{name}={value}"])
+    return path, args
+
+
 def play(wid, output, profile="integrated"):
     item = find(wid)
     if (item["kind"] != "scene" or not re.fullmatch(r"[\w.:-]+", output)
@@ -361,9 +620,10 @@ def play(wid, output, profile="integrated"):
         raise Problem("场景、显示器或渲染模式无效")
     binary = engine()
     offload = profile == "nvidia"
+    path, options = scene_options(item)
     args = [binary, "--assets-dir", str(assets()), "--fps", "30" if offload else "10",
-            "--silent", "--layer", "bottom",
-            "--fullscreen-pause-only-active", "--screen-root", output, "--scaling", "fill", "--bg", item["path"]]
+            *options, "--layer", "bottom",
+            "--fullscreen-pause-only-active", "--screen-root", output, "--scaling", "fill", "--bg", path]
     env = os.environ.copy()
     for key in ("__NV_PRIME_RENDER_OFFLOAD", "__NV_PRIME_RENDER_OFFLOAD_PROVIDER",
                 "__GLX_VENDOR_LIBRARY_NAME", "__VK_LAYER_NV_optimus", "DRI_PRIME",
@@ -387,7 +647,7 @@ if __name__ == "__main__":
         if action == "pictures":
             pictures(*params)
             sys.exit(0)
-        data = {"library": library, "catalog": catalog, "prepare": prepare, "play": play}[action](*params)
+        data = {"settings": settings, "library": library, "catalog": catalog, "prepare": prepare, "play": play}[action](*params)
     except Problem as exc:
         data = {"error": str(exc)}
     except Exception as exc:

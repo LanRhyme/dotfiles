@@ -12,7 +12,7 @@ diff -urN base/components/widgets/WallpaperImpl.qml after/components/widgets/Wal
 
 diff -urN base/modules/background/Background.qml after/modules/background/Background.qml
 --- base/modules/background/Background.qml	2026-12-16 20:49:13.172927578 +0800
-+++ after/modules/background/Background.qml	2026-12-28 15:10:38.719140214 +0800
++++ after/modules/background/Background.qml	2026-12-28 15:11:50.345110791 +0800
 @@ -4,6 +4,10 @@
  import Qt5Compat.GraphicalEffects as Fx
  import Quickshell
@@ -305,8 +305,8 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopFilters.qml after/module
 +}
 diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/nexus/pages/wallandstyle/WorkshopPage.qml
 --- base/modules/nexus/pages/wallandstyle/WorkshopPage.qml	1970-01-01 08:00:00.000000000 +0800
-+++ after/modules/nexus/pages/wallandstyle/WorkshopPage.qml	2026-12-28 14:53:28.011610079 +0800
-@@ -0,0 +1,684 @@
++++ after/modules/nexus/pages/wallandstyle/WorkshopPage.qml	2026-12-28 15:38:43.993974703 +0800
+@@ -0,0 +1,711 @@
 +pragma ComponentBehavior: Bound
 +
 +import QtQuick
@@ -505,6 +505,7 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/n
 +        flickable.contentY = -flickable.topMargin
 +    }
 +    function resetSelection(): void {
++        settingsPanel.close()
 +        picked = null
 +        zoomSource = ""
 +        zoomFile = ""
@@ -693,9 +694,32 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/n
 +            Layout.fillWidth: true
 +            Chip {
 +                visible: !!root.picked
-+                text: "返回列表"
++                text: settingsPanel.visible ? "返回详情" : "返回列表"
 +                icon: "arrow_back"
-+                onClicked: root.closeDetail()
++                disabled: settingsPanel.busy
++                onClicked: {
++                    if (settingsPanel.visible) {
++                        settingsPanel.close()
++                        root.scrollToStart()
++                    } else root.closeDetail()
++                }
++            }
++            Chip {
++                visible: root.downloaded?.kind === "scene" && !settingsPanel.visible
++                text: "壁纸设置"
++                icon: "tune"
++                disabled: settingsPanel.busy || root.applyJob.running || !!root.downloaded?.reason
++                onClicked: {
++                    settingsPanel.open(root.downloaded.id)
++                    root.scrollToStart()
++                }
++            }
++            StyledText {
++                visible: settingsPanel.visible
++                Layout.fillWidth: true
++                text: root.picked?.title ?? ""
++                font: Tokens.font.title.medium
++                elide: Text.ElideRight
 +            }
 +            Chip {
 +                visible: !root.picked
@@ -716,7 +740,7 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/n
 +                checked: root.local
 +                onClicked: { root.local = true; filters.visible = false; root.resetSelection(); root.listLocal() }
 +            }
-+            Item { Layout.fillWidth: true }
++            Item { Layout.fillWidth: true; visible: !settingsPanel.visible }
 +            IconButton {
 +                visible: !root.picked
 +                icon: "refresh"
@@ -849,9 +873,12 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/n
 +                onClicked: root.steam("https://store.steampowered.com/app/431960/")
 +            }
 +        }
++        WorkshopSettings {
++            id: settingsPanel
++        }
 +        Rectangle {
 +            Layout.fillWidth: true
-+            visible: !!root.picked
++            visible: !!root.picked && !settingsPanel.visible
 +            radius: Tokens.rounding.large
 +            implicitHeight: detail.implicitHeight + 28
 +            color: Colours.tPalette.m3surfaceContainerHigh
@@ -921,7 +948,7 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/n
 +        }
 +        StyledText {
 +            Layout.fillWidth: true
-+            visible: !!text && !filters.visible
++            visible: !!text && !filters.visible && !settingsPanel.visible
 +            wrapMode: Text.Wrap
 +            text: Wallpapers.sceneError || root.message || (root.waiting ? "正在读取 Steam 创意工坊…"
 +                : !root.local && root.networkError ? root.networkError
@@ -989,6 +1016,385 @@ diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/n
 +            }
 +        }
 +        Pager {}
++    }
++}
+diff -urN base/modules/nexus/pages/wallandstyle/WorkshopSettings.qml after/modules/nexus/pages/wallandstyle/WorkshopSettings.qml
+--- base/modules/nexus/pages/wallandstyle/WorkshopSettings.qml	1970-01-01 08:00:00.000000000 +0800
++++ after/modules/nexus/pages/wallandstyle/WorkshopSettings.qml	2026-12-28 15:38:52.955848038 +0800
+@@ -0,0 +1,375 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import QtQuick.Layouts
++import Quickshell.Io
++import Caelestia.Config
++import qs.components
++import qs.components.controls
++import qs.modules.nexus.common
++import qs.services
++import qs.utils
++
++ColumnLayout {
++    id: panel
++
++    property string wid: ""
++    property var rows: []
++    property var saved: ({})
++    property var draft: ({})
++    property bool custom: false
++    property var nativeMode: null
++    property bool unsupported: false
++    property bool effects: false
++    property bool ready: false
++    property string message: ""
++    readonly property bool busy: request.running
++    readonly property bool dirty: Object.keys(saved).length !== Object.keys(draft).length
++        || Object.keys(draft).some(k => draft[k] !== saved[k])
++    readonly property var modes: [["author", "跟随作者"], ["off", "关闭"]].concat(custom ? [["custom", "自定义"]] : [])
++    readonly property var effectRows: [
++        {key:"@mouse", label:"鼠标互动", kind:"bool", default:true, note:"指针移到露出的桌面时响应"},
++        {key:"@parallax", label:"视差效果", kind:"combo", default:"author", options:modes,
++         note: nativeMode === null ? "视差表现取决于场景" : "作者默认" + (nativeMode ? "开启" : "关闭") + "视差"},
++        {key:"@strength", label:"视差强度", kind:"slider", default:35, lo:1, hi:100, step:1, precision:0, unit:"%"},
++        {key:"@particles", label:"粒子效果", kind:"bool", default:true, note:"关闭可减轻部分场景的渲染负担"},
++        {key:"@volume", label:"场景音量", kind:"slider", default:0, lo:0, hi:100, step:1, precision:0, unit:"%"}
++    ]
++    readonly property var fields: rows.concat(effectRows)
++    visible: !!wid
++    Layout.fillWidth: true
++    spacing: Tokens.spacing.small
++
++    function open(id: string): void {
++        if (busy) return
++        wid = id
++        ready = false
++        message = ""
++        rows = []
++        draft = saved = ({})
++        request.saveMode = false
++        request.exec(["python", "-B", Paths.config + "/workshop.py", "settings", id])
++    }
++    function close(): void {
++        wid = ""
++        ready = false
++        rows = []
++    }
++    function save(): void {
++        if (busy || !ready || !dirty) return
++        message = ""
++        request.saveMode = true
++        request.exec(["python", "-B", Paths.config + "/workshop.py", "settings", wid, JSON.stringify(draft)])
++    }
++    function read(field) {
++        return draft[field.key] ?? field.default
++    }
++    function change(field, value): void {
++        const next = Object.assign({}, draft)
++        if (value === field.default) delete next[field.key]
++        else next[field.key] = value
++        draft = next
++        message = ""
++    }
++    function matches(term): bool {
++        const [key, op, rhs] = term
++        const field = rows.find(r => r.key === key)
++        if (!field) return true
++        const v = read(field)
++        if (op === "!=" || op === "!==") return String(v) !== rhs
++        if (op === ">") return Number(v) > Number(rhs)
++        if (op === "<") return Number(v) < Number(rhs)
++        if (op === ">=") return Number(v) >= Number(rhs)
++        if (op === "<=") return Number(v) <= Number(rhs)
++        return String(v) === rhs
++    }
++    function available(field): bool {
++        if (field.key === "@parallax") return draft["@mouse"] !== false
++        if (field.key === "@strength") return draft["@mouse"] !== false && draft["@parallax"] === "custom"
++        return !field.when?.length || field.when.some(group => group.every(term => matches(term)))
++    }
++
++    Process {
++        id: request
++        property bool saveMode
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const d = JSON.parse(text)
++                    if (d.error) { panel.message = d.error; return }
++                    const active = Wallpapers.sceneId === d.id
++                    if (request.saveMode && d.changed && active) Wallpapers.sceneRetry++
++                    if (panel.wid !== d.id) return
++                    if (request.saveMode) {
++                        panel.message = active ? "已保存，当前场景将按新设置播放" : "已保存，下次应用这张壁纸时生效"
++                    } else {
++                        panel.rows = d.rows
++                        panel.nativeMode = d.native
++                        panel.custom = d.custom
++                        panel.unsupported = d.unsupported
++                        panel.effects = !d.rows.length
++                        panel.ready = true
++                    }
++                    panel.saved = panel.draft = d.values
++                } catch (e) { panel.message = "无法读取或保存设置，请重新打开" }
++            }
++        }
++    }
++
++    component Action: IconTextButton {
++        isRound: true
++        type: IconTextButton.Tonal
++        font: Tokens.font.label.large
++    }
++    component Actions: RowLayout {
++        Layout.fillWidth: true
++        Action {
++            text: "恢复默认"
++            icon: "restart_alt"
++            type: IconTextButton.Text
++            disabled: panel.busy || !Object.keys(panel.draft).length
++            onClicked: { panel.draft = ({}); panel.message = "" }
++        }
++        Item { Layout.fillWidth: true }
++        Action {
++            visible: panel.dirty
++            text: "撤销"
++            icon: "undo"
++            disabled: panel.busy
++            onClicked: { panel.draft = panel.saved; panel.message = "" }
++        }
++        Action {
++            text: "保存设置"
++            icon: "check"
++            type: IconTextButton.Filled
++            disabled: panel.busy || !panel.dirty
++            onClicked: panel.save()
++        }
++    }
++    component Hint: StyledText {
++        Layout.fillWidth: true
++        font: Tokens.font.label.medium
++        wrapMode: Text.Wrap
++        color: Colours.palette.m3onSurfaceVariant
++    }
++    component Choice: TextButton {
++        isRound: true
++        type: TextButton.Tonal
++        font: Tokens.font.label.large
++        label.elide: Text.ElideRight
++    }
++    Hint {
++        text: panel.busy ? (request.saveMode ? "正在保存…" : "正在读取设置…") : panel.message
++            || (panel.dirty ? "尚未保存，返回详情会放弃本次修改"
++                : Wallpapers.sceneId === panel.wid ? "正在使用这张壁纸，保存后会重新加载" : "仅对这张壁纸生效，下次应用时载入")
++        color: panel.message || panel.dirty ? Colours.palette.m3primary : Colours.palette.m3onSurfaceVariant
++    }
++    Actions { visible: panel.ready }
++    Rectangle {
++        Layout.fillWidth: true
++        implicitHeight: 1
++        color: Colours.palette.m3outlineVariant
++    }
++    RowLayout {
++        Layout.fillWidth: true
++        visible: panel.ready
++        Action {
++            visible: panel.rows.length > 0
++            text: "作者选项"
++            icon: "tune"
++            checked: !panel.effects
++            onClicked: panel.effects = false
++        }
++        Action {
++            text: "视差与效果"
++            icon: "layers"
++            checked: panel.effects
++            onClicked: panel.effects = true
++        }
++        Item { Layout.fillWidth: true }
++        Hint {
++            visible: panel.width > 480
++            horizontalAlignment: Text.AlignRight
++            text: Object.keys(panel.draft).length ? "已调整 " + Object.keys(panel.draft).length + " 项" : "默认设置"
++        }
++    }
++    Hint {
++        visible: panel.ready && !panel.rows.length
++        text: "这张壁纸没有可调的作者选项，仍可调整场景效果"
++    }
++    ColumnLayout {
++        Layout.fillWidth: true
++        visible: panel.ready
++        enabled: !panel.busy
++        spacing: Tokens.spacing.extraSmall
++        Repeater {
++            id: editors
++            model: panel.ready ? (panel.effects ? panel.effectRows : panel.rows) : []
++            delegate: Loader {
++                id: editor
++                required property var modelData
++                readonly property var field: modelData
++                readonly property var current: panel.read(field)
++                active: panel.available(field)
++                visible: active
++                Layout.fillWidth: true
++                sourceComponent: field.kind === "bool" ? checkEditor
++                    : field.kind === "slider" ? sliderEditor : moreEditor
++
++                Component {
++                    id: checkEditor
++                    ToggleRow {
++                        text: editor.field.label
++                        subtext: editor.field.note ?? ""
++                        checked: editor.current
++                        first: true
++                        last: true
++                        onToggled: panel.change(editor.field, checked)
++                    }
++                }
++                Component {
++                    id: sliderEditor
++                    SliderRow {
++                        readonly property var spec: editor.field
++                        icon: spec.key === "@volume" ? (editor.current ? "volume_up" : "volume_off") : "linear_scale"
++                        label: spec.label
++                        first: true
++                        last: true
++                        value: (editor.current - spec.lo) / (spec.hi - spec.lo)
++                        valueLabel: Number(editor.current).toFixed(spec.precision) + (spec.unit ?? "")
++                        onMoved: v => {
++                            const step = Math.round(v * (spec.hi - spec.lo) / spec.step)
++                            const n = v >= 1 ? spec.hi : Math.min(spec.hi, spec.lo + step * spec.step)
++                            panel.change(spec, Number(n.toFixed(spec.precision)))
++                        }
++                    }
++                }
++                Component {
++                    id: moreEditor
++                    ConnectedRect {
++                        first: true
++                        last: true
++                        implicitHeight: body.implicitHeight + 24
++                        ColumnLayout {
++                            id: body
++                            anchors.centerIn: parent
++                            width: parent.width - 32
++                            spacing: Tokens.spacing.small
++                            StyledText {
++                                Layout.fillWidth: true
++                                text: editor.field.label
++                                wrapMode: Text.Wrap
++                            }
++                            Hint {
++                                visible: !!text
++                                text: editor.field.note ?? ""
++                            }
++                            Flow {
++                                id: choices
++                                visible: editor.field.kind === "combo"
++                                Layout.fillWidth: true
++                                spacing: Tokens.spacing.extraSmall
++                                Repeater {
++                                    model: editor.field.options ?? []
++                                    delegate: Choice {
++                                        required property var modelData
++                                        text: modelData[1]
++                                        width: Math.min(implicitWidth, choices.width)
++                                        label.width: Math.max(0, width - horizontalPadding * 2)
++                                        checked: modelData[0] === editor.current
++                                        onClicked: panel.change(editor.field, modelData[0])
++                                    }
++                                }
++                            }
++                            Loader {
++                                Layout.fillWidth: true
++                                active: editor.field.kind === "color"
++                                visible: active
++                                sourceComponent: ColourEditor {
++                                    field: editor.field
++                                    hex: String(editor.current)
++                                }
++                            }
++                            Loader {
++                                Layout.fillWidth: true
++                                active: editor.field.kind === "textinput"
++                                visible: active
++                                sourceComponent: StyledTextField {
++                                    text: String(editor.current)
++                                    maximumLength: 256
++                                    onTextEdited: panel.change(editor.field, text)
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++    Hint {
++        visible: panel.ready && !!text
++        text: panel.effects ? (panel.draft["@mouse"] === false ? "鼠标互动已关闭，视差同时暂停"
++             : panel.draft["@parallax"] === "custom" ? "在桌面空白处移动鼠标查看效果，画面边缘露底时可调低强度" : "")
++             : panel.unsupported ? "本页不提供外部程序快捷方式和自定义贴图导入" : ""
++    }
++    Hint {
++        visible: panel.ready && panel.effects && !panel.draft["@volume"]
++        text: "默认静音，场景音量调高后，作者设置的声音才会播放"
++    }
++    Actions { visible: panel.ready && !panel.effects && panel.rows.length > 5 }
++
++    component ColourEditor: ColumnLayout {
++        id: picker
++        required property var field
++        required property string hex
++        RowLayout {
++            Layout.fillWidth: true
++            Rectangle {
++                implicitWidth: 46
++                implicitHeight: 32
++                radius: Tokens.rounding.small
++                color: picker.hex
++                border.color: Colours.palette.m3outline
++            }
++            StyledText {
++                text: picker.hex
++                font: Tokens.font.label.large
++            }
++            Item { Layout.fillWidth: true }
++            Action {
++                text: "还原颜色"
++                icon: "undo"
++                type: IconTextButton.Text
++                disabled: picker.hex === picker.field.default
++                onClicked: panel.change(picker.field, picker.field.default)
++            }
++        }
++        Repeater {
++            model: ["红", "绿", "蓝"]
++            delegate: RowLayout {
++                id: channel
++                required property string modelData
++                required property int index
++                readonly property int start: 1 + 2 * index
++                readonly property int level: parseInt(picker.hex.slice(start, start + 2), 16)
++                Layout.fillWidth: true
++                implicitHeight: 30
++                StyledText { text: channel.modelData }
++                StyledSlider {
++                    Layout.fillWidth: true
++                    value: channel.level / 255
++                    onInteraction: v => {
++                        const part = ("0" + Math.round(v*255).toString(16)).slice(-2).toUpperCase()
++                        const i = channel.start
++                        panel.change(picker.field, picker.hex.slice(0, i) + part + picker.hex.slice(i+2))
++                    }
++                }
++                StyledText {
++                    Layout.preferredWidth: 42
++                    horizontalAlignment: Text.AlignRight
++                    text: channel.level
++                }
++            }
++        }
 +    }
 +}
 diff -urN base/services/Wallpapers.qml after/services/Wallpapers.qml
