@@ -1,0 +1,3 @@
+# Keep MeowDive independent of the floating bar and its saved capture settings
+system_audio = false
+wake_word = false

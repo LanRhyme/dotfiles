@@ -91,7 +91,7 @@ def main():
                 for sec,usec,kind,code,value in EVENT.iter_unpack(os.read(entry.fd,EVENT.size*32)):
                     if kind==0 and code==3: tap.down=tap.first=None
                     if kind==1 and code==CTRL and tap.event(value,sec+usec/1e6):
-                        print('voice',flush=True)
+                        print('toggle',flush=True)
                 while tap.down is not None and time.monotonic()-tap.down<.30:
                     if not only_ctrl(entry.fd): break
                     if select.select([entry.fd],[],[],.012)[0]: break
