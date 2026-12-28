@@ -1,0 +1,1010 @@
+diff -urN base/components/widgets/WallpaperImpl.qml after/components/widgets/WallpaperImpl.qml
+--- base/components/widgets/WallpaperImpl.qml	2026-12-16 19:51:04.017103933 +0800
++++ after/components/widgets/WallpaperImpl.qml	2026-12-28 12:58:23.813889329 +0800
+@@ -86,7 +86,7 @@
+         id: live
+
+         anchors.fill: parent
+-        playing: PersistentState.wallpaperPlaying
++        playing: PersistentState.wallpaperPlaying && !Wallpapers.desktopCovered
+         animate: false
+         layer.enabled: true
+
+diff -urN base/modules/background/Background.qml after/modules/background/Background.qml
+--- base/modules/background/Background.qml	2026-12-16 20:49:13.172927578 +0800
++++ after/modules/background/Background.qml	2026-12-28 15:10:38.719140214 +0800
+@@ -4,6 +4,10 @@
+ import Qt5Compat.GraphicalEffects as Fx
+ import Quickshell
+ import Quickshell.Wayland
++import Quickshell.Io
++import Quickshell.Services.UPower
++import Caelestia.State
++import qs.utils
+ import Caelestia.Config
+ import qs.components
+ import qs.components.containers
+@@ -29,6 +33,58 @@
+         anchors.left: true
+         anchors.right: true
+
++        // Keep the poster beneath the renderer for overview, pause and error recovery.
++        Process {
++            id: renderer
++            readonly property bool onBattery: UPower.onBattery
++            readonly property string sessionKey: [Wallpapers.sceneId, win.screen?.name ?? "",
++                                                  Wallpapers.sceneRetry, onBattery].join("/")
++            // Remember a failed offload through fullscreen pauses, retry on a new selection or power change.
++            property bool fallback: false
++            onSessionKeyChanged: fallback = false
++            readonly property string profile: onBattery || fallback ? "integrated" : "nvidia"
++            readonly property string wanted: win.contentItem.Config.background.wallpaperEnabled
++                && PersistentState.wallpaperPlaying && !Wallpapers.desktopCovered
++                && Wallpapers.sceneId && win.screen?.name
++                ? [Wallpapers.sceneId, win.screen.name, Wallpapers.sceneRetry, profile].join("/") : ""
++            property string activeKey: ""
++            property bool stopping: false
++            onWantedChanged: reconcile.restart()
++            onExited: (code, status) => {
++                if (stopping || activeKey !== wanted) {
++                    stopping = false;
++                    reconcile.restart();
++                } else if (wanted && profile === "nvidia") {
++                    console.warn("创意工坊独显渲染退出，回退到核显", code, status);
++                    fallback = true;
++                } else if (wanted) {
++                    Wallpapers.sceneError = "场景已退出，正在显示预览图，可在已下载中重试";
++                    Quickshell.execDetached(["notify-send", "创意工坊", Wallpapers.sceneError]);
++                }
++            }
++        }
++        Timer {
++            id: reconcile
++            interval: 180
++            onTriggered: {
++                if (renderer.stopping) return;
++                if (renderer.running) {
++                    if (renderer.activeKey !== renderer.wanted) {
++                        renderer.stopping = true;
++                        renderer.running = false;
++                    }
++                    return;
++                }
++                if (!renderer.wanted) return;
++                renderer.activeKey = renderer.wanted;
++                Wallpapers.sceneError = "";
++                renderer.exec(["python", "-B", Paths.config + "/workshop.py", "play",
++                               Wallpapers.sceneId, win.screen.name, renderer.profile]);
++            }
++        }
++        Component.onCompleted: reconcile.restart()
++        Component.onDestruction: renderer.running = false
++
+         // niri puts just this surface behind the row of workspaces.
+         readonly property StyledWindow overviewLayer: StyledWindow {
+             id: backdrop
+diff -urN base/modules/nexus/PageCompRegistry.qml after/modules/nexus/PageCompRegistry.qml
+--- base/modules/nexus/PageCompRegistry.qml	2026-12-23 11:19:51.981775079 +0800
++++ after/modules/nexus/PageCompRegistry.qml	2026-12-28 12:58:23.813337667 +0800
+@@ -38,6 +38,9 @@
+                 Component {
+                     ColourSelect {}
+                 }
++                Component {
++                    WorkshopPage {}
++                }
+             }
+         },
+
+diff -urN base/modules/nexus/PageRegistry.qml after/modules/nexus/PageRegistry.qml
+--- base/modules/nexus/PageRegistry.qml	2026-12-23 11:19:51.982036887 +0800
++++ after/modules/nexus/PageRegistry.qml	2026-12-28 12:58:23.813502582 +0800
+@@ -9,7 +9,7 @@
+     readonly property list<var> pages: [
+         {"slug": "home", "label": "系统总览", "icon": "home", "description": "常用设置、资源与电量", "category": "home", "aliases": "首页 CPU 内存 声音 xitongzonglan xtzl changyongshezhiziyuanyudianliang cyzzyydl shouyecpuneicunshengyin sycncsy"},
+         // Appearance
+-        {slug: "style", aliases: "bizhiyuyangshi bzys style ",
++        {slug: "style", aliases: "bizhiyuyangshi bzys style 创意工坊 chuangyigongfang Wallpaper Engine Steam 动态壁纸",
+             label: Tr.tr("Wallpaper & style"),
+             icon: "palette",
+             description: Tr.tr("Wallpaper, fonts, colours"),
+diff -urN base/modules/nexus/pages/WallpaperAndStyle.qml after/modules/nexus/pages/WallpaperAndStyle.qml
+--- base/modules/nexus/pages/WallpaperAndStyle.qml	2026-12-16 19:51:04.020262136 +0800
++++ after/modules/nexus/pages/WallpaperAndStyle.qml	2026-12-28 12:58:23.813669412 +0800
+@@ -111,6 +111,17 @@
+             }
+         }
+
++        IconTextButton {
++            Layout.alignment: Qt.AlignHCenter
++            icon: "wallpaper_slideshow"
++            text: "创意工坊"
++            font: Tokens.font.body.large
++            isRound: true
++            horizontalPadding: Tokens.padding.extraLarge
++            verticalPadding: Tokens.padding.medium
++            onClicked: root.nState.openSubPage(4)
++        }
++
+         ToggleRow {
+             first: true
+             text: Tr.tr("Display wallpaper")
+diff -urN base/modules/nexus/pages/wallandstyle/WorkshopFilters.qml after/modules/nexus/pages/wallandstyle/WorkshopFilters.qml
+--- base/modules/nexus/pages/wallandstyle/WorkshopFilters.qml	1970-01-01 08:00:00.000000000 +0800
++++ after/modules/nexus/pages/wallandstyle/WorkshopFilters.qml	2026-12-28 14:53:28.009115025 +0800
+@@ -0,0 +1,170 @@
++pragma ComponentBehavior: Bound
++import QtQuick
++import QtQuick.Layouts
++import Caelestia.Config
++import qs.components
++import qs.components.controls
++import qs.services
++
++Rectangle {
++    id: panel
++
++    required property bool localMode
++    signal submit(var selection)
++    signal cancel()
++    property string groupName: "排序"
++    property bool negative: false
++    property var draft: defaults()
++    readonly property var orders: localMode
++        ? [["trend", "最近下载"], ["title", "名称"], ["size", "文件大小"]]
++        : [["trend", "热门"], ["mostrecent", "最新发布"], ["totaluniquesubscribers", "订阅最多"], ["toprated", "好评优先"]]
++    readonly property var periods: [[1,"近 1 天"],[3,"近 3 天"],[7,"近一周"],[30,"近 30 天"],[90,"近 90 天"],[180,"近半年"],[365,"近一年"],[-1,"不限时间"]]
++    readonly property var allGroups: [
++        {"title":"类型","multi":false,"picks":[["Scene","场景"],["Video","视频"],["Application","应用"],["Web","网页"]]},
++        {"title":"题材","multi":true,"picks":[["Abstract","抽象"],["Animal","动物"],["Anime","动漫"],["Cartoon","卡通"],["CGI","计算机图形"],["Cyberpunk","赛博朋克"],["Fantasy","奇幻"],["Game","游戏"],["Girls","女性"],["Guys","男性"],["Landscape","风景"],["Medieval","中世纪"],["Memes","表情包"],["MMD","MMD"],["Music","音乐"],["Nature","自然"],["Pixel art","像素"],["Relaxing","放松"],["Retro","复古"],["Sci-Fi","科幻"],["Sports","体育"],["Technology","科技"],["Television","影视"],["Vehicle","交通工具"],["Unspecified","未分类"]]},
++        {"title":"分辨率","multi":false,"picks":[["Standard Definition","标清"],["1280 x 720","1280×720"],["1366 x 768","1366×768"],["1920 x 1080","1920×1080"],["2560 x 1440","2560×1440"],["3840 x 2160","3840×2160"],["Ultrawide Standard Definition","超宽 标清"],["Ultrawide 2560 x 1080","超宽 2560×1080"],["Ultrawide 3440 x 1440","超宽 3440×1440"],["Dual Standard Definition","双屏 标清"],["Dual 3840 x 1080","双屏 3840×1080"],["Dual 5120 x 1440","双屏 5120×1440"],["Dual 7680 x 2160","双屏 7680×2160"],["Triple Standard Definition","三屏 标清"],["Triple 4096 x 768","三屏 4096×768"],["Triple 5760 x 1080","三屏 5760×1080"],["Triple 7680 x 1440","三屏 7680×1440"],["Triple 11520 x 2160","三屏 11520×2160"],["Portrait Standard Definition","竖屏 标清"],["Portrait 720 x 1280","竖屏 720×1280"],["Portrait 1080 x 1920","竖屏 1080×1920"],["Portrait 1440 x 2560","竖屏 1440×2560"],["Portrait 2160 x 3840","竖屏 2160×3840"],["Other resolution","其他分辨率"],["Dynamic resolution","动态分辨率"]]},
++        {"title":"功能","multi":true,"picks":[["Approved","官方精选"],["Audio responsive","音频响应"],["3D","3D"],["Customizable","可自定义"],["Puppet Warp","人物变形"],["HDR","HDR"],["Media Integration","媒体联动"],["User Shortcut","用户快捷键"],["Video Texture","视频纹理"],["Asset Pack","素材包"]]},
++        {"title":"年龄分级","multi":false,"picks":[["Everyone","全年龄"],["Questionable","家长指导"],["Mature","成人"]]},
++        {"title":"类别","multi":false,"picks":[["Wallpaper","壁纸"],["Preset","预设"],["Asset","素材"]]},
++        {"title":"素材类型","multi":false,"picks":[["Particle","粒子"],["Image","图片"],["Sound","声音"],["Model","模型"],["Text","文字"],["Sprite","精灵图"],["Fullscreen","全屏"],["Composite","合成"],["Script","脚本"],["Effect","特效"],["Scripted Layer","脚本图层"]]},
++        {"title":"素材题材","multi":false,"picks":[["Audio Visualizer","音频可视化"],["Background","背景"],["Character","角色"],["Clock","时钟"],["Fire","火焰"],["Interactive","交互"],["Magic","魔法"],["Post Processing","后期处理"],["Smoke","烟雾"],["Space","太空"]]},
++        {"title":"脚本类型","multi":false,"picks":[["Boolean","布尔"],["Number","数值"],["Vec2","二维向量"],["Vec3","三维向量"],["Vec4","四维向量"],["String","字符串"],["No Animation","无动画"],["Oversized","超大尺寸"]]}
++    ]
++    readonly property var groups: [{title:"排序", picks:orders}].concat(
++        localMode ? allGroups.filter(g => ["类型","题材","功能","年龄分级"].includes(g.title)) : allGroups)
++    readonly property var active: groups.find(g => g.title === groupName) ?? groups[0]
++    readonly property bool sorting: groupName === "排序"
++    readonly property bool typing: groupName === "类型"
++    readonly property bool tagMode: !typing && !sorting
++    readonly property var allTags: allGroups.reduce((acc, g) => acc.concat(g.picks), [])
++    radius: Tokens.rounding.large
++    color: Colours.tPalette.m3surfaceContainerHigh
++    implicitHeight: body.implicitHeight + 28
++    Layout.fillWidth: true
++
++    function defaults(): var {
++        return {kind:"", order:"trend", days:7, include:[], exclude:[]}
++    }
++    function openWith(value): void {
++        draft = value
++        groupName = "排序"
++        negative = false
++    }
++    function summary(v, withOrder): string {
++        const order = orders.find(p => p[0] === v.order)?.[1] ?? ""
++        const period = !localMode && v.order === "trend" ? periods.find(p => p[0] === v.days)?.[1] : ""
++        const label = key => allTags.find(p => p[0] === key)?.[1] ?? key
++        return [withOrder ? order : "", period, v.kind ? label(v.kind) : ""]
++            .concat(v.include.map(label), v.exclude.map(k => "排除" + label(k))).filter(Boolean).join(" · ")
++    }
++    function choose(key): void {
++        const v = draft
++        if (sorting) {
++            draft = Object.assign({}, v, {order:key})
++        } else if (typing) {
++            draft = Object.assign({}, v, {kind: v.kind === key ? "" : key})
++        } else {
++            const same = k => active.picks.some(p => p[0] === k)
++            const selected = (negative ? v.exclude : v.include).includes(key)
++            const inc = v.include.filter(k => k !== key && (negative || active.multi || !same(k)))
++            const exc = v.exclude.filter(k => k !== key)
++            if (!selected) (negative ? exc : inc).push(key)
++            draft = Object.assign({}, v, {include:inc, exclude:exc})
++        }
++    }
++    component Option: TextButton {
++        isRound: true
++        type: TextButton.Tonal
++        font: Tokens.font.label.large
++        verticalPadding: Tokens.padding.small
++        horizontalPadding: Tokens.padding.medium
++    }
++
++    ColumnLayout {
++        id: body
++        anchors.top: parent.top
++        anchors.horizontalCenter: parent.horizontalCenter
++        anchors.topMargin: 14
++        width: parent.width - 28
++        spacing: Tokens.spacing.small
++        Flow {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.extraSmall
++            Repeater {
++                model: panel.groups
++                delegate: Option {
++                    required property var modelData
++                    text: modelData.title
++                    checked: panel.groupName === modelData.title
++                    type: checked ? TextButton.Tonal : TextButton.Text
++                    horizontalPadding: 8
++                    font: Tokens.font.label.medium
++                    onClicked: { panel.groupName = modelData.title; panel.negative = false }
++                }
++            }
++        }
++        Rectangle {
++            Layout.fillWidth: true
++            implicitHeight: 1
++            color: Colours.palette.m3outlineVariant
++        }
++        RowLayout {
++            visible: panel.tagMode
++            Option { text: "包含"; checked: !panel.negative; onClicked: panel.negative = false }
++            Option { text: "排除"; checked: panel.negative; onClicked: panel.negative = true }
++            StyledText {
++                Layout.fillWidth: true
++                text: panel.active.multi || panel.negative ? "可多选，再点一次取消" : "单选，再点一次取消"
++                color: Colours.palette.m3onSurfaceVariant
++                horizontalAlignment: Text.AlignRight
++                elide: Text.ElideRight
++            }
++        }
++        Flow {
++            Layout.fillWidth: true
++            spacing: Tokens.spacing.extraSmall
++            Repeater {
++                model: panel.active.picks
++                delegate: Option {
++                    required property var modelData
++                    readonly property string value: modelData[0]
++                    readonly property bool excluded: panel.draft.exclude.includes(value)
++                    text: (excluded ? "− " : "") + modelData[1]
++                    checked: panel.sorting ? panel.draft.order === value
++                        : panel.typing ? panel.draft.kind === value : panel.draft.include.includes(value) || excluded
++                    activeColour: excluded ? Colours.palette.m3errorContainer : Colours.palette.m3primary
++                    activeOnColour: excluded ? Colours.palette.m3onErrorContainer : Colours.palette.m3onPrimary
++                    onClicked: panel.choose(value)
++                }
++            }
++        }
++        Flow {
++            Layout.fillWidth: true
++            visible: panel.sorting && !panel.localMode && panel.draft.order === "trend"
++            spacing: Tokens.spacing.extraSmall
++            Repeater {
++                model: panel.periods
++                delegate: Option {
++                    required property var modelData
++                    text: modelData[1]
++                    checked: panel.draft.days === modelData[0]
++                    onClicked: panel.draft = Object.assign({}, panel.draft, {days:modelData[0]})
++                }
++            }
++        }
++        StyledText {
++            Layout.fillWidth: true
++            text: panel.summary(panel.draft, true)
++            color: Colours.palette.m3onSurfaceVariant
++            font: Tokens.font.body.small
++            wrapMode: Text.Wrap
++        }
++        RowLayout {
++            Layout.fillWidth: true
++            Option { text: "重置"; onClicked: panel.draft = panel.defaults() }
++            Item { Layout.fillWidth: true }
++            Option { text: "取消"; onClicked: panel.cancel() }
++            Option { text: "应用筛选"; type: TextButton.Filled; onClicked: panel.submit(panel.draft) }
++        }
++    }
++}
+diff -urN base/modules/nexus/pages/wallandstyle/WorkshopPage.qml after/modules/nexus/pages/wallandstyle/WorkshopPage.qml
+--- base/modules/nexus/pages/wallandstyle/WorkshopPage.qml	1970-01-01 08:00:00.000000000 +0800
++++ after/modules/nexus/pages/wallandstyle/WorkshopPage.qml	2026-12-28 14:53:28.011610079 +0800
+@@ -0,0 +1,684 @@
++pragma ComponentBehavior: Bound
++
++import QtQuick
++import QtQuick.Layouts
++import Quickshell
++import Quickshell.Io
++import Caelestia.Config
++import Caelestia.State
++import qs.components
++import qs.components.controls
++import qs.services
++import qs.utils
++import qs.modules.nexus.common
++
++PageBase {
++    id: root
++    title: "创意工坊"
++    isSubPage: true
++
++    readonly property var tool: ["python", "-B", Paths.config + "/workshop.py"]
++    readonly property var types: ({video: "视频", scene: "场景", web: "网页", application: "应用"})
++    readonly property string browseUrl: "https://steamcommunity.com/workshop/browse/?appid=431960&l=schinese"
++    property bool local: false
++    property bool assets: true
++    property bool reloadAfterQuery: false
++    property bool engine: true
++    property var saved: []
++    property var online: []
++    property var picked: null
++    property var onlineFilters: filters.defaults()
++    property var localFilters: filters.defaults()
++    readonly property var selection: local ? localFilters : onlineFilters
++    readonly property string kind: selection.kind
++    readonly property int filterCount: selection.include.length + selection.exclude.length
++        + (selection.kind ? 1 : 0) + (selection.order !== "trend" || selection.days !== 7 ? 1 : 0)
++    property int total: 0
++    property string query: ""
++    property string message: ""
++    property string networkError: ""
++    property int page: 1
++    property int pages: 1
++    property int localPage: 1
++    property var files: ({})
++    property string zoomSource: ""
++    property real previousY: 0
++    property string zoomFile: ""
++    property bool zoomFailed: false
++    readonly property var matches: {
++        const opts = localFilters
++        const term = search.text.trim().toLowerCase()
++        const list = saved.filter(w => (!opts.kind || w.kind === opts.kind.toLowerCase())
++            && (w.title.toLowerCase().includes(term) || w.id.includes(term))
++            && opts.include.every(t => (w.tags ?? []).includes(t.toLowerCase()))
++            && !opts.exclude.some(t => (w.tags ?? []).includes(t.toLowerCase())))
++        if (opts.order === "title") list.sort((a,b) => a.title.localeCompare(b.title))
++        if (opts.order === "size") list.sort((a,b) => b.size - a.size)
++        return list
++    }
++    readonly property int lastLocal: Math.max(1, Math.ceil(matches.length / 30))
++    readonly property int currentPage: local ? Math.min(localPage, lastLocal) : page
++    readonly property int lastPage: local ? lastLocal : pages
++    readonly property var items: local ? matches.slice((currentPage-1)*30, currentPage*30) : online
++    readonly property var downloaded: picked ? saved.find(w => w.id === picked.id) : null
++    readonly property bool waiting: !local && catalog.running
++    readonly property int failedCount: local ? 0 : online.filter(w => w.preview && files[w.preview] === "").length
++
++    function setFilters(value): void {
++        filters.visible = false
++        resetSelection()
++        if (local) {
++            localFilters = value
++            localPage = 1
++        } else {
++            onlineFilters = value
++            browse(1, false)
++        }
++    }
++    function showFilters(): void {
++        if (filters.visible) { filters.visible = false; return }
++        resetSelection()
++        filters.openWith(selection)
++        filters.visible = true
++    }
++    function openSteamList(): void {
++        let link = browseUrl + "&searchtext=" + encodeURIComponent(search.text.trim())
++        if (kind) link += "&requiredtags%5B%5D=" + encodeURIComponent(kind)
++        for (const tag of selection.include) link += "&requiredtags%5B%5D=" + encodeURIComponent(tag)
++        for (const tag of selection.exclude) link += "&excludedtags%5B%5D=" + encodeURIComponent(tag)
++        if (!local) link += "&browsesort=" + selection.order + "&days=" + selection.days + "&p=" + page
++        steam(link)
++    }
++    function requestCovers(): void {
++        if (thumbJob.running || local || !visible || !online.length || !!picked || filters.visible) return
++        const want = []
++        for (let i=0; i<tiles.count; ++i) {
++            const card = tiles.itemAt(i)
++            if (!card || !card.visible) continue
++            const link = card.modelData.preview
++            if (!link || files[link] !== undefined) continue
++            const y = card.mapToItem(flickable, 0, 0).y
++            if (y + card.height < 0 || y > flickable.height + card.height * 0.65) continue
++            want.push(link)
++            if (want.length >= 9) break
++        }
++        if (want.length) {
++            thumbJob.requested = want
++            thumbJob.exec(tool.concat(["pictures", "thumb", JSON.stringify(want)]))
++        }
++    }
++    function retryCovers(): void {
++        const next = Object.assign({}, files)
++        for (const k in next) if (!next[k]) delete next[k]
++        files = next
++        coverDelay.restart()
++    }
++    function closeDetail(): void {
++        resetSelection()
++        restorePosition.restart()
++    }
++    property Timer restorePosition: Timer {
++        // Wait for the list to lay out again before clamping to its height.
++        interval: 40
++        onTriggered: {
++            if (root.picked) return
++            const f = root.flickable
++            f.contentY = Math.min(root.previousY, Math.max(-f.topMargin, f.contentHeight - f.height + f.bottomMargin))
++            root.coverDelay.restart()
++        }
++    }
++    function detail(row): void {
++        if (!picked) previousY = flickable.contentY
++        picked = row
++        message = ""
++        filters.visible = false
++        zoomFailed = false
++        zoomFile = ""
++        zoomSource = row.preview || ""
++        scrollToStart()
++        if (zoomJob.running) zoomJob.running = false
++        zoomDelay.restart()
++    }
++    property Timer coverDelay: Timer { interval: 75; onTriggered: root.requestCovers() }
++    property Connections scrolling: Connections {
++        target: root.flickable
++        function onContentYChanged(): void { root.coverDelay.restart() }
++        function onHeightChanged(): void { root.coverDelay.restart() }
++        function onContentHeightChanged(): void { root.coverDelay.restart() }
++    }
++    onItemsChanged: coverDelay.restart()
++    onVisibleChanged: if (visible) coverDelay.restart()
++    property Process thumbJob: Process {
++        property var requested: []
++        stdout: SplitParser {
++            onRead: data => {
++                try {
++                    const result = JSON.parse(data)
++                    if (root.online.some(w => w.preview === result.source)) {
++                        const next = Object.assign({}, root.files)
++                        next[result.source] = result.file
++                        root.files = next
++                    }
++                } catch (e) {}
++            }
++        }
++        onExited: {
++            const next = Object.assign({}, root.files)
++            for (const u of requested)
++                if (next[u] === undefined && root.online.some(w => w.preview === u)) next[u] = ""
++            root.files = next
++            root.coverDelay.restart()
++        }
++    }
++    property Timer zoomDelay: Timer {
++        interval: 90
++        onTriggered: {
++            if (!root.picked || !root.zoomSource.startsWith("https:")) return
++            if (root.zoomJob.running) { restart(); return }
++            root.zoomJob.exec(root.tool.concat(["pictures", "detail", JSON.stringify([root.zoomSource])]))
++        }
++    }
++    property Process zoomJob: Process {
++        stdout: SplitParser {
++            onRead: data => {
++                try {
++                    const d = JSON.parse(data)
++                    if (d.source === root.zoomSource) {
++                        root.zoomFile = d.file
++                        root.zoomFailed = !d.file
++                    }
++                } catch (e) { root.zoomFailed = true }
++            }
++        }
++    }
++
++    function scrollToStart(): void {
++        flickable.contentY = -flickable.topMargin
++    }
++    function resetSelection(): void {
++        picked = null
++        zoomSource = ""
++        zoomFile = ""
++        zoomFailed = false
++        if (zoomJob.running) zoomJob.running = false
++        coverDelay.restart()
++        message = ""
++        scrollToStart()
++    }
++    function listLocal(): void {
++        if (!scan.running)
++            scan.exec(tool.concat(["library"]))
++    }
++    function browse(next: int, refresh: bool): void {
++        if (catalog.running) { reloadAfterQuery = true; return }
++        resetSelection()
++        filters.visible = false
++        if (thumbJob.running) thumbJob.running = false
++        files = ({})
++        page = next
++        networkError = ""
++        query = search.text.trim()
++        catalog.lastKind = onlineFilters.kind
++        online = []
++        catalog.exec(tool.concat(["catalog", query, onlineFilters.kind, String(page), refresh ? "1" : "0", JSON.stringify(onlineFilters)]))
++    }
++    function changePage(delta: int): void {
++        if (local) {
++            localPage = currentPage + delta
++            resetSelection()
++        } else browse(page + delta, false)
++    }
++    function steam(url: string): void {
++        Quickshell.execDetached(["/usr/bin/steam", "steam://openurl/" + url])
++    }
++    function info(w): string {
++        const details = [types[w.kind] ?? "其他", w.resolution]
++        if (w.size) details.push(w.size >= 1073741824 ? (w.size/1073741824).toFixed(1) + " GB" : Math.max(1, Math.round(w.size/1048576)) + " MB")
++        return details.filter(Boolean).join("  ·  ")
++    }
++
++    Component.onCompleted: {
++        listLocal()
++        browse(1, false)
++    }
++    property Timer watch: Timer {
++        interval: 10000
++        running: root.visible
++        repeat: true
++        onTriggered: root.listLocal()
++    }
++    property Process scan: Process {
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const d = JSON.parse(text)
++                    if (d.error) { root.message = d.error; return }
++                    root.assets = d.assets
++                    root.engine = d.engine
++                    if (JSON.stringify(root.saved) !== JSON.stringify(d.items))
++                        root.saved = d.items
++                } catch (e) { root.message = "本地库读取失败，请刷新" }
++            }
++        }
++    }
++    property Process catalog: Process {
++        property string lastKind: ""
++        onExited: {
++            if (root.reloadAfterQuery) {
++                root.reloadAfterQuery = false
++                Qt.callLater(() => root.browse(1, false))
++            }
++        }
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const d = JSON.parse(text)
++                    root.online = d.items ?? []
++                    root.total = d.total ?? 0
++                    root.coverDelay.restart()
++                    root.pages = d.pages ?? root.page
++                    root.networkError = d.error || d.notice || ""
++                } catch (e) { root.networkError = "无法解析工坊，请在 Steam 打开" }
++            }
++        }
++    }
++    property Process applyJob: Process {
++        stdout: StdioCollector {
++            onStreamFinished: {
++                try {
++                    const d = JSON.parse(text)
++                    if (!d.wall) { root.message = d.error || "壁纸暂不可用"; return }
++                    const retry = Wallpapers.actualCurrent === d.wall && !!Wallpapers.sceneId
++                    if (retry) Wallpapers.sceneRetry++
++                    else Wallpapers.setWallpaper(d.wall)
++                    root.message = PersistentState.wallpaperPlaying ? "已选择壁纸" : "已选择，动态壁纸处于暂停状态"
++                } catch (e) { root.message = "壁纸读取失败，请刷新本地库" }
++            }
++        }
++    }
++
++    component Chip: IconTextButton {
++        isRound: true
++        type: IconTextButton.Tonal
++        horizontalPadding: Tokens.padding.medium
++        verticalPadding: Tokens.padding.small
++    }
++    component Cover: ClipRect {
++        id: cover
++        required property string url
++        property bool showFull: false
++        readonly property bool remote: url.startsWith("https:")
++        readonly property string file: !remote ? url : (showFull && root.zoomFile ? root.zoomFile : (root.files[url] || ""))
++        readonly property bool animated: showFull && file.toLowerCase().endsWith(".gif")
++        readonly property bool failed: !url || (remote && !file && (showFull ? root.zoomFailed : root.files[url] === ""))
++            || photo.status === Image.Error || animation.status === Image.Error
++        radius: Tokens.rounding.medium
++        color: Colours.tPalette.m3surfaceContainerHighest
++        Column {
++            anchors.centerIn: parent
++            visible: photo.status !== Image.Ready && animation.status !== Image.Ready
++            spacing: 5
++            MaterialIcon {
++                anchors.horizontalCenter: parent.horizontalCenter
++                text: cover.failed ? "broken_image" : "image"
++                color: Colours.palette.m3outline
++                fontStyle: Tokens.font.icon.large
++            }
++            StyledText {
++                anchors.horizontalCenter: parent.horizontalCenter
++                text: !cover.url ? "暂无预览" : cover.failed ? "预览加载失败" : "加载中…"
++                color: Colours.palette.m3onSurfaceVariant
++                font: Tokens.font.label.medium
++            }
++        }
++        Image {
++            id: photo
++            anchors.fill: parent
++            source: cover.animated ? (root.files[cover.url] || "") : cover.file
++            sourceSize.width: cover.showFull ? 1280 : 480
++            sourceSize.height: cover.showFull ? 960 : 320
++            asynchronous: true
++            visible: animation.status !== Image.Ready
++            fillMode: cover.showFull ? Image.PreserveAspectFit : Image.PreserveAspectCrop
++        }
++        AnimatedImage {
++            id: animation
++            anchors.fill: parent
++            source: cover.animated ? cover.file : ""
++            playing: cover.animated && cover.visible
++            asynchronous: true
++            cache: false
++            fillMode: Image.PreserveAspectFit
++        }
++    }
++    component Pager: RowLayout {
++        Layout.alignment: Qt.AlignHCenter
++        visible: root.lastPage > 1 && !root.waiting && !filters.visible && !root.picked
++        IconButton {
++            icon: "chevron_left"
++            type: IconButton.Tonal
++            isRound: true
++            disabled: root.currentPage <= 1
++            onClicked: root.changePage(-1)
++        }
++        StyledText {
++            text: root.currentPage + " / " + root.lastPage
++            font: Tokens.font.label.large
++        }
++        IconButton {
++            icon: "chevron_right"
++            type: IconButton.Tonal
++            isRound: true
++            disabled: root.currentPage >= root.lastPage
++            onClicked: root.changePage(1)
++        }
++    }
++
++    ColumnLayout {
++        anchors.horizontalCenter: parent.horizontalCenter
++        anchors.top: parent.top
++        width: root.cappedWidth
++        spacing: Tokens.spacing.medium
++
++        RowLayout {
++            Layout.fillWidth: true
++            Chip {
++                visible: !!root.picked
++                text: "返回列表"
++                icon: "arrow_back"
++                onClicked: root.closeDetail()
++            }
++            Chip {
++                visible: !root.picked
++                text: "发现"
++                icon: "explore"
++                checked: !root.local
++                onClicked: {
++                    root.local = false
++                    filters.visible = false
++                    root.resetSelection()
++                    if (root.query !== search.text.trim() || root.catalog.lastKind !== root.kind) root.browse(1, false)
++                }
++            }
++            Chip {
++                visible: !root.picked
++                text: "已下载 " + root.saved.length
++                icon: "download_done"
++                checked: root.local
++                onClicked: { root.local = true; filters.visible = false; root.resetSelection(); root.listLocal() }
++            }
++            Item { Layout.fillWidth: true }
++            IconButton {
++                visible: !root.picked
++                icon: "refresh"
++                type: IconButton.Tonal
++                isRound: true
++                disabled: root.waiting || root.scan.running
++                onClicked: {
++                    root.listLocal()
++                    if (!root.local) root.browse(root.page, true)
++                }
++            }
++            Chip {
++                text: "Steam"
++                icon: "open_in_new"
++                visible: !root.picked
++                onClicked: root.openSteamList()
++            }
++        }
++        RowLayout {
++            Layout.fillWidth: true
++            visible: !root.picked
++            StyledTextField {
++                id: search
++                Layout.fillWidth: true
++                Layout.minimumWidth: 90
++                verticalPadding: Tokens.padding.small
++                leadingIcon: "search"
++                maximumLength: 120
++                placeholderText: root.local ? "筛选本地壁纸" : "搜索工坊壁纸"
++                onAccepted: if (filters.visible) root.setFilters(filters.draft); else if (!root.local) root.browse(1, false)
++                onTextEdited: if (root.local) { root.localPage = 1; root.resetSelection() }
++            }
++            IconButton {
++                icon: "close"
++                visible: !!search.text
++                type: IconButton.Text
++                disabled: root.waiting
++                onClicked: {
++                    search.clear()
++                    root.localPage = 1
++                    root.resetSelection()
++                    if (!root.local) root.browse(1, false)
++                }
++            }
++            Chip {
++                visible: !root.local
++                icon: "search"
++                text: "搜索"
++                disabled: root.waiting
++                onClicked: filters.visible ? root.setFilters(filters.draft) : root.browse(1, false)
++            }
++        }
++        RowLayout {
++            Layout.fillWidth: true
++            visible: !root.picked
++            Repeater {
++                model: ["", "Video", "Scene"]
++                delegate: Chip {
++                    required property string modelData
++                    required property int index
++                    icon: ["apps", "movie", "layers"][index]
++                    text: ["全部", "视频", "场景"][index]
++                    checked: modelData === (filters.visible ? filters.draft.kind : root.kind)
++                    disabled: root.waiting && !filters.visible
++                    onClicked: {
++                        if (filters.visible) filters.draft = Object.assign({}, filters.draft, {kind:modelData})
++                        else root.setFilters(Object.assign({}, root.selection, {kind:modelData}))
++                    }
++
++                }
++            }
++            Item { Layout.fillWidth: true }
++            Chip {
++                text: "筛选" + (root.filterCount ? " " + root.filterCount : "")
++                icon: "tune"
++                checked: filters.visible || root.filterCount > 0
++                onClicked: root.showFilters()
++            }
++        }
++        WorkshopFilters {
++            id: filters
++            visible: false
++            localMode: root.local
++            onVisibleChanged: root.coverDelay.restart()
++            onSubmit: value => root.setFilters(value)
++            onCancel: visible = false
++        }
++        RowLayout {
++            Layout.fillWidth: true
++            visible: !root.picked && !filters.visible
++            StyledText {
++                Layout.fillWidth: true
++                text: filters.summary(root.selection, true) + (root.waiting ? "" : "   ·   "
++                    + (root.local ? root.matches.length : root.total).toLocaleString(Qt.locale("zh_CN"), "f", 0) + " 项")
++                color: Colours.palette.m3onSurfaceVariant
++                font: Tokens.font.label.large
++                elide: Text.ElideRight
++            }
++            Chip {
++                visible: root.failedCount > 0
++                icon: "refresh"
++                text: "重试图片 " + root.failedCount
++                disabled: root.thumbJob.running
++                onClicked: root.retryCovers()
++            }
++            IconButton {
++                visible: root.filterCount > 0
++                icon: "filter_alt_off"
++                type: IconButton.Text
++                onClicked: root.setFilters(filters.defaults())
++            }
++        }
++        RowLayout {
++            Layout.fillWidth: true
++            visible: !!hint.text && !filters.visible && !root.picked
++            StyledText {
++                id: hint
++                Layout.fillWidth: true
++                text: !Config.background.wallpaperEnabled ? "请先在上一页打开「显示壁纸」"
++                     : !root.assets ? "未检测到 Wallpaper Engine 本体，场景壁纸需要它的素材"
++                     : !root.engine ? "未找到场景引擎，已下载的视频仍可播放"
++                     : root.local ? "视频由 Caelestia 播放，场景使用社区引擎，部分特效可能不同" : ""
++                color: Colours.palette.m3onSurfaceVariant
++                wrapMode: Text.Wrap
++            }
++            Chip {
++                visible: !root.assets
++                text: "查看本体"
++                icon: "open_in_new"
++                onClicked: root.steam("https://store.steampowered.com/app/431960/")
++            }
++        }
++        Rectangle {
++            Layout.fillWidth: true
++            visible: !!root.picked
++            radius: Tokens.rounding.large
++            implicitHeight: detail.implicitHeight + 28
++            color: Colours.tPalette.m3surfaceContainerHigh
++            ColumnLayout {
++                id: detail
++                anchors.fill: parent
++                anchors.margins: 14
++                spacing: Tokens.spacing.small
++                Cover {
++                    Layout.fillWidth: true
++                    implicitHeight: Math.min(480, Math.max(180, root.height * 0.48))
++                    url: root.picked?.preview || ""
++                    showFull: true
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: root.picked?.title ?? ""
++                    font: Tokens.font.title.medium
++                    wrapMode: Text.Wrap
++                    maximumLineCount: 2
++                    elide: Text.ElideRight
++                }
++                StyledText {
++                    Layout.fillWidth: true
++                    text: root.downloaded?.reason || (root.picked ? root.info(root.picked) + "  ·  " + root.picked.id
++                        + (["video", "scene"].includes(root.picked.kind) ? "" : "  ·  暂不支持播放") : "")
++                    wrapMode: Text.Wrap
++                    color: Colours.palette.m3onSurfaceVariant
++                }
++                StyledText {
++                    visible: root.zoomJob.running || root.zoomFailed
++                    text: root.zoomFailed ? "原图加载失败，可重试或在 Steam 查看" : "正在加载大图…"
++                    color: Colours.palette.m3onSurfaceVariant
++                }
++                RowLayout {
++                    Layout.fillWidth: true
++                    Chip {
++                        visible: root.zoomFailed
++                        text: "重试大图"
++                        icon: "refresh"
++                        onClicked: root.detail(root.picked)
++                    }
++                    Chip {
++                        text: "应用壁纸"
++                        icon: "wallpaper"
++                        visible: !!root.downloaded
++                        disabled: root.applyJob.running || !!root.downloaded?.reason || !Config.background.wallpaperEnabled
++                        onClicked: {
++                            root.message = "正在准备壁纸…"
++                            root.applyJob.exec(root.tool.concat(["prepare", root.picked.id]))
++                        }
++                    }
++                    Chip {
++                        text: root.downloaded ? "Steam 详情" : "在 Steam 订阅"
++                        icon: "open_in_new"
++                        onClicked: root.steam("https://steamcommunity.com/sharedfiles/filedetails/?id=" + root.picked.id)
++                    }
++                    Item { Layout.fillWidth: true }
++                    StyledText {
++                        visible: !!root.picked?.subscribers && root.cappedWidth > 580
++                        text: (root.picked?.subscribers || 0).toLocaleString(Qt.locale("zh_CN"), "f", 0) + " 人订阅"
++                        color: Colours.palette.m3onSurfaceVariant
++                        font: Tokens.font.label.medium
++                    }
++                }
++            }
++        }
++        StyledText {
++            Layout.fillWidth: true
++            visible: !!text && !filters.visible
++            wrapMode: Text.Wrap
++            text: Wallpapers.sceneError || root.message || (root.waiting ? "正在读取 Steam 创意工坊…"
++                : !root.local && root.networkError ? root.networkError
++                : root.items.length ? "" : root.local && !root.saved.length
++                ? "本机还没有下载好的壁纸，去「发现」挑选一张，在 Steam 里确认订阅" : "没有匹配的壁纸")
++            color: Colours.palette.m3primary
++        }
++
++        GridLayout {
++            visible: !filters.visible && !root.picked
++            Layout.fillWidth: true
++            columns: root.cappedWidth >= 630 ? 3 : 2
++            columnSpacing: Tokens.spacing.medium
++            rowSpacing: Tokens.spacing.medium
++            uniformCellWidths: true
++            Repeater {
++                id: tiles
++                model: root.items
++                delegate: Rectangle {
++                    id: tile
++                    required property var modelData
++                    readonly property bool chosen: root.picked?.id === modelData.id
++                    readonly property bool available: root.saved.some(w => w.id === modelData.id)
++                    Layout.fillWidth: true
++                    Layout.preferredWidth: 1
++                    implicitHeight: width * 0.5625 + 66
++                    radius: Tokens.rounding.large
++                    color: chosen ? Colours.palette.m3secondaryContainer : Colours.tPalette.m3surfaceContainerHigh
++                    border.width: chosen ? 2 : 0
++                    border.color: Colours.palette.m3primary
++                    Cover {
++                        id: thumb
++                        anchors.top: parent.top
++                        anchors.horizontalCenter: parent.horizontalCenter
++                        anchors.topMargin: 5
++                        width: parent.width - 10
++                        height: width * 0.5625
++                        url: tile.modelData.preview
++                    }
++                    Column {
++                        anchors.top: thumb.bottom
++                        anchors.topMargin: 8
++                        anchors.horizontalCenter: parent.horizontalCenter
++                        width: parent.width - 22
++                        spacing: 3
++                        StyledText {
++                            width: parent.width
++                            text: tile.modelData.title
++                            font: Tokens.font.title.small
++                            elide: Text.ElideRight
++                        }
++                        StyledText {
++                            width: parent.width
++                            text: (!root.local && tile.available ? "已下载  ·  " : "") + root.info(tile.modelData)
++                            font: Tokens.font.label.medium
++                            color: Colours.palette.m3onSurfaceVariant
++                            elide: Text.ElideRight
++                        }
++                    }
++                    StateLayer {
++                        radius: tile.radius
++                        onClicked: root.detail(tile.modelData)
++                    }
++                }
++            }
++        }
++        Pager {}
++    }
++}
+diff -urN base/services/Wallpapers.qml after/services/Wallpapers.qml
+--- base/services/Wallpapers.qml	2026-12-16 19:51:04.027478341 +0800
++++ after/services/Wallpapers.qml	2026-12-28 12:58:23.809954854 +0800
+@@ -15,6 +15,13 @@
+     readonly property list<string> smartArg: GlobalConfig.services.smartScheme ? [] : ["--no-smart"]
+     readonly property string fallback: Quickshell.shellPath("assets/wallpaper.webp")
+
++    readonly property bool desktopCovered: !!Hypr.activeToplevel?.lastIpcObject?.fullscreen && !Hypr.overviewOpen
++    readonly property string sceneId: current.startsWith(Paths.state + "/workshop/scene-")
++        ? (current.match(/\/scene-([0-9]+)\.png$/)?.[1] ?? "") : ""
++    property string sceneError: ""
++    property int sceneRetry: 0
++    onSceneIdChanged: sceneError = ""
++
+     property bool showPreview: false
+     readonly property string current: showPreview ? previewPath : actualCurrent
+     property string previewPath
